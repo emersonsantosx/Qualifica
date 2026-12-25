@@ -257,7 +257,40 @@ function backup(){const texto=JSON.stringify(dados,null,2);ultimoBackup=texto;
  if(window.cordova&&cordova.plugins&&cordova.plugins.safMediastore){
   const b64=btoa(unescape(encodeURIComponent(texto)));
   cordova.plugins.safMediastore.writeFile({data:b64,filename:'qualifica-backup.json'})
-   .then(function(){aviso('Backup exportado','O arquivo qualifica-backup.json foi salvo nos Downloads do celular.',{compartilhar:true,segundos:3});})
+   .then(function(uri){window.__backupUri=uri;aviso('Backup exportado','O arquivo qualifica-backup.json foi salvo nos Downloads do celular.',{compartilhar:true,segundos:3});})
+   .catch(function(){aviso('Não foi possível exportar','Tente de novo. Se continuar assim, avise o Emerson.');});
+  return;}
+ const b=new Blob([texto],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='qualifica-backup.json';a.click();
+ aviso('Backup exportado','O arquivo qualifica-backup.json foi salvo nos Downloads do celular.',{compartilhar:true,segundos:3});}
+function compartilharBackup(){fecharAviso();
+ if(window.plugins&&window.plugins.socialsharing&&window.__backupUri){
+  window.plugins.socialsharing.shareWithOptions({message:'Backup dos alunos dos Cursos Qualifica',subject:'Backup Qualifica',files:[window.__backupUri],chooserTitle:'Compartilhar backup'},function(){},function(){});}}
+function cobrar(i){const a=dados.alunos[i];let dig=a.whats.replace(/\D/g,'');if(dig.length>11&&dig.startsWith('55'))dig=dig.slice(2);const numero='55'+dig;
+ const mesRef=(a.inicio&&chaveMes(new Date())<a.inicio)?a.inicio:chaveMes(new Date());const venc=String(a.dia).padStart(2,'0')+'/'+mesRef.split('-')[1];
+ const hoje=new Date();hoje.setHours(0,0,0,0);const ultimo=new Date(hoje.getFullYear(),hoje.getMonth()+1,0).getDate();const pr=mesRef.split('-');const dataVenc=new Date(pr[0],pr[1]-1,Math.min(a.dia,new Date(pr[0],pr[1],0).getDate()));const dif=Math.round((dataVenc-hoje)/86400000);
+ const modelo=dif>0?dados.msgs.antes:(dif===0?dados.msgs.hoje:dados.msgs.depois);
+ const texto=modelo.replaceAll('{nome}',a.resp||a.nome).replaceAll('{valor}',valorDoAluno(a).toFixed(2).replace('.',',')).replaceAll('{vencimento}',venc).replaceAll('{dias}',String(Math.abs(dif))).replace('em 1 dias','em 1 dia').replace('há 1 dias','há 1 dia');
+ window.open('https://wa.me/'+numero+'?text='+encodeURIComponent(texto),'_blank');}
+function marcarPago(i){dados.alunos[i].pagos[chaveMes(new Date())]=new Date().toISOString();gravar();render();}
+function desfazerPago(i){delete dados.alunos[i].pagos[chaveMes(new Date())];gravar();render();}
+function novoAluno(){editando=-1;document.getElementById('formTitulo').textContent='Novo aluno';
+ ['fNome','fResp','fWhats'].forEach(id=>document.getElementById(id).value='');document.getElementById('fDia').value=10;document.getElementById('fInicio').value=chaveMes(new Date());
+ document.getElementById('excluir').style.display='none';mostrar('telaForm');}
+function editarAluno(i){editando=i;const a=dados.alunos[i];document.getElementById('formTitulo').textContent='Editar aluno';
+ fNome.value=a.nome;fResp.value=a.resp||'';fWhats.value=a.whats;fCurso.value=a.curso;fDia.value=a.dia;fInicio.value=a.inicio||chaveMes(new Date());
+ document.getElementById('excluir').style.display='block';mostrar('telaForm');}
+function salvarAluno(){const a={nome:fNome.value.trim(),resp:fResp.value.trim(),whats:fWhats.value.trim(),curso:fCurso.value,dia:Math.max(1,Math.min(31,Number(fDia.value)||10)),inicio:fInicio.value||chaveMes(new Date()),pagos:editando>=0?dados.alunos[editando].pagos:{}};
+ if(!a.nome||a.whats.replace(/\D/g,'').length<10){aviso('Falta um dado','Preencha o nome e o WhatsApp com DDD para salvar o aluno.');return;}
+ if(editando>=0)dados.alunos[editando]=a;else dados.alunos.push(a);
+ gravar();mostrar('telaInicio');render();}
+function excluirAluno(){if(editando>=0&&confirm('Excluir este aluno?')){dados.alunos.splice(editando,1);gravar();mostrar('telaInicio');render();}}
+function salvarConfig(){dados.valores['Informática Básica']=parseValor(cfgValorBasica.value)||dados.valores['Informática Básica'];dados.valores['Informática Básica e Avançada']=parseValor(cfgValorAvancada.value)||dados.valores['Informática Básica e Avançada'];dados.msgs={antes:cfgMsgAntes.value,hoje:cfgMsgHoje.value,depois:cfgMsgDepois.value};gravar();render();aviso('Tudo salvo','Os valores e as mensagens foram atualizados.');}
+let ultimoBackup=null;
+function backup(){const texto=JSON.stringify(dados,null,2);ultimoBackup=texto;
+ if(window.cordova&&cordova.plugins&&cordova.plugins.safMediastore){
+  const b64=btoa(unescape(encodeURIComponent(texto)));
+  cordova.plugins.safMediastore.writeFile({data:b64,filename:'qualifica-backup.json'})
+   .then(function(uri){window.__backupUri=uri;aviso('Backup exportado','O arquivo qualifica-backup.json foi salvo nos Downloads do celular.',{compartilhar:true,segundos:3});})
    .catch(function(){aviso('Não foi possível exportar','Tente de novo. Se continuar assim, avise o Emerson.');});
   return;}
  const b=new Blob([texto],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='qualifica-backup.json';a.click();
