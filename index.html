@@ -160,6 +160,12 @@ button{transition:transform .12s,filter .12s}
 <button class="pago" style="flex:2" onclick="salvarConfig()">Salvar</button></div>
 </section>
 
+<div id="fundoAviso" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:60;opacity:0;transition:opacity .22s" onclick="fecharAviso()"></div>
+<div id="cartaoAviso" style="display:none;position:fixed;left:16px;right:16px;bottom:16px;background:#fff;border-radius:20px;padding:22px;z-index:61;box-shadow:0 18px 50px rgba(15,23,42,.28);transform:translateY(24px);transition:transform .25s cubic-bezier(.2,.8,.3,1)">
+<div style="width:44px;height:44px;border-radius:14px;background:#eff6ff;color:#2563EB;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:800;margin-bottom:12px">Q</div>
+<div id="avisoTitulo" style="font-weight:800;font-size:17px;color:#172554"></div>
+<p id="avisoTexto" style="font-size:14px;color:#475569;line-height:1.6;margin:8px 0 16px"></p>
+<button class="pago" style="width:100%;padding:14px;border-radius:12px" onclick="fecharAviso()">Entendi</button></div>
 <button id="novo" onclick="novoAluno()">+</button>
 <script>
 let dados=JSON.parse(localStorage.getItem('qualifica')||'null');
@@ -170,6 +176,12 @@ if(!dados.msgs)dados.msgs={antes:'Olá, {nome}! Passando para lembrar que a mens
 function esc(t){return String(t||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function parseValor(v){return Number(String(v).replace(/\./g,'').replace(',','.'))||0;}
 function valorDoAluno(a){return Number(dados.valores[a.curso]||dados.valores['Informática Básica']||0);}
+
+function aviso(titulo,texto){document.getElementById('avisoTitulo').textContent=titulo;document.getElementById('avisoTexto').textContent=texto;
+ const f=document.getElementById('fundoAviso'),c=document.getElementById('cartaoAviso');f.style.display='block';c.style.display='block';
+ requestAnimationFrame(()=>{f.style.opacity='1';c.style.transform='none';});}
+function fecharAviso(){const f=document.getElementById('fundoAviso'),c=document.getElementById('cartaoAviso');
+ f.style.opacity='0';c.style.transform='translateY(24px)';setTimeout(()=>{f.style.display='none';c.style.display='none';},230);}
 function gravar(){localStorage.setItem('qualifica',JSON.stringify(dados));if(typeof agendarNotificacoes==='function')agendarNotificacoes();}
 function mostrar(id){document.querySelectorAll('.tela').forEach(t=>t.classList.remove('ativa'));document.getElementById(id).classList.add('ativa');document.getElementById('novo').style.display=id==='telaInicio'?'block':'none';window.scrollTo(0,0);}
 function chaveMes(d){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');}
@@ -234,16 +246,29 @@ function editarAluno(i){editando=i;const a=dados.alunos[i];document.getElementBy
  fNome.value=a.nome;fResp.value=a.resp||'';fWhats.value=a.whats;fCurso.value=a.curso;fDia.value=a.dia;
  document.getElementById('excluir').style.display='block';mostrar('telaForm');}
 function salvarAluno(){const a={nome:fNome.value.trim(),resp:fResp.value.trim(),whats:fWhats.value.trim(),curso:fCurso.value,dia:Math.max(1,Math.min(31,Number(fDia.value)||10)),pagos:editando>=0?dados.alunos[editando].pagos:{}};
- if(!a.nome||a.whats.replace(/\D/g,'').length<10){alert('Preencha o nome e o WhatsApp com DDD.');return;}
+ if(!a.nome||a.whats.replace(/\D/g,'').length<10){aviso('Falta um dado','Preencha o nome e o WhatsApp com DDD para salvar o aluno.');return;}
  if(editando>=0)dados.alunos[editando]=a;else dados.alunos.push(a);
  gravar();mostrar('telaInicio');render();}
 function excluirAluno(){if(editando>=0&&confirm('Excluir este aluno?')){dados.alunos.splice(editando,1);gravar();mostrar('telaInicio');render();}}
-function salvarConfig(){dados.valores['Informática Básica']=parseValor(cfgValorBasica.value)||dados.valores['Informática Básica'];dados.valores['Informática Básica e Avançada']=parseValor(cfgValorAvancada.value)||dados.valores['Informática Básica e Avançada'];dados.msgs={antes:cfgMsgAntes.value,hoje:cfgMsgHoje.value,depois:cfgMsgDepois.value};gravar();render();alert('Configurações salvas.');}
-function backup(){const b=new Blob([JSON.stringify(dados,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='qualifica-backup.json';a.click();}
+function salvarConfig(){dados.valores['Informática Básica']=parseValor(cfgValorBasica.value)||dados.valores['Informática Básica'];dados.valores['Informática Básica e Avançada']=parseValor(cfgValorAvancada.value)||dados.valores['Informática Básica e Avançada'];dados.msgs={antes:cfgMsgAntes.value,hoje:cfgMsgHoje.value,depois:cfgMsgDepois.value};gravar();render();aviso('Tudo salvo','Os valores e as mensagens foram atualizados.');}
+function backup(){const texto=JSON.stringify(dados,null,2);
+ if(window.cordova&&window.resolveLocalFileSystemURL&&window.plugins&&window.plugins.socialsharing){
+  window.resolveLocalFileSystemURL(cordova.file.cacheDirectory,function(dir){
+   dir.getFile('qualifica-backup.json',{create:true},function(arq){
+    arq.createWriter(function(w){w.onwriteend=function(){
+      window.plugins.socialsharing.shareWithOptions({message:'Backup dos alunos dos Cursos Qualifica',subject:'Backup Qualifica',files:[arq.nativeURL],chooserTitle:'Guardar backup'},
+       function(){},function(){aviso('Não foi possível compartilhar','Tente de novo. Se continuar assim, avise o Emerson.');});};
+     w.onerror=function(){aviso('Não foi possível gerar o backup','Tente de novo. Se continuar assim, avise o Emerson.');};
+     w.write(new Blob([texto],{type:'application/json'}));},
+    function(){aviso('Não foi possível gerar o backup','Tente de novo. Se continuar assim, avise o Emerson.');});},
+   function(){aviso('Não foi possível gerar o backup','Tente de novo. Se continuar assim, avise o Emerson.');});});
+  return;}
+ const b=new Blob([texto],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='qualifica-backup.json';a.click();
+ aviso('Backup gerado','O arquivo qualifica-backup.json foi baixado. Guarde ele em lugar seguro.');}
 function abrirMenu(){document.getElementById('gaveta').classList.add('aberta');document.getElementById('fundo').classList.add('aberto');}
 function fecharMenu(){document.getElementById('gaveta').classList.remove('aberta');document.getElementById('fundo').classList.remove('aberto');}
 function irConfig(){fecharMenu();mostrar('telaConfig');}
-document.getElementById('imp').onchange=e=>{const f=e.target.files[0];if(!f)return;f.text().then(t=>{try{const novo=JSON.parse(t);if(!novo||!Array.isArray(novo.alunos))throw 0;dados=novo;if(!dados.valores)dados.valores={'Informática Básica':dados.valor||150,'Informática Básica e Avançada':dados.valor||200};if(!dados.msgs)location.reload();gravar();render();alert('Backup importado.');}catch(e){alert('Arquivo de backup invalido.');}});};
+document.getElementById('imp').onchange=e=>{const f=e.target.files[0];if(!f)return;f.text().then(t=>{try{const novo=JSON.parse(t);if(!novo||!Array.isArray(novo.alunos))throw 0;dados=novo;if(!dados.valores)dados.valores={'Informática Básica':dados.valor||150,'Informática Básica e Avançada':dados.valor||200};if(!dados.msgs)location.reload();gravar();render();aviso('Backup importado','Os alunos e configurações do arquivo já estão no aplicativo.');}catch(e){aviso('Arquivo não reconhecido','Esse arquivo não é um backup do Qualifica. Nada foi alterado.');}});};
 document.getElementById('busca').oninput=render;
 render();
 function editarNomeUsuario(){document.getElementById('editarNomeInput').value=dados.nomeUsuario||'';
@@ -255,7 +280,7 @@ function fecharEditarNome(){const f=document.getElementById('fundoEditarNome'),c
 function salvarEditarNome(){const n=document.getElementById('editarNomeInput').value.trim();if(!n)return;
  dados.nomeUsuario=n;gravar();atualizarOla();fecharEditarNome();}
 function atualizarOla(){document.getElementById('olaUsuario').textContent=dados.nomeUsuario?'Olá, '+dados.nomeUsuario:'';}
-function salvarNomeUsuario(btn){const n=document.getElementById('nomeUsuarioInput').value.trim();if(!n){alert('Digite seu nome para continuar.');return;}
+function salvarNomeUsuario(btn){const n=document.getElementById('nomeUsuarioInput').value.trim();if(!n){aviso('Como você se chama?','Digite seu nome para continuar.');return;}
  dados.nomeUsuario=n;gravar();atualizarOla();
  const r=btn.getBoundingClientRect();
  const onda=document.createElement('div');
