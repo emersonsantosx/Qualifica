@@ -255,7 +255,7 @@ setTimeout(()=>{const a=document.getElementById('abertura');
  if(!dados.nomeUsuario)document.getElementById('primeiraVez').style.display='flex';
  a.style.opacity='0';setTimeout(()=>a.remove(),380);},1400);
 
-// Notificacoes locais: 3 dias antes, no dia e 1 dia depois, as 9h, se nao pagou.
+// Notificacoes locais: 3 dias antes, no dia e 1 dia depois, as 6h, se nao pagou.
 let notifTimer=null;
 function pluginNotif(){return window.cordova&&cordova.plugins&&cordova.plugins.notification&&cordova.plugins.notification.local;}
 function agendarNotificacoes(){clearTimeout(notifTimer);notifTimer=setTimeout(agendarAgora,600);}
@@ -263,7 +263,7 @@ function agendarAgora(){const ln=pluginNotif();if(!ln)return;
  ln.cancelAll(function(){const agora=new Date();const lista=[];
   dados.alunos.forEach(function(a,i){for(let m=0;m<3;m++){const base=new Date(agora.getFullYear(),agora.getMonth()+m,1);
    const ultimo=new Date(base.getFullYear(),base.getMonth()+1,0).getDate();
-   const venc=new Date(base.getFullYear(),base.getMonth(),Math.min(a.dia,ultimo),9,0,0);
+   const venc=new Date(base.getFullYear(),base.getMonth(),Math.min(a.dia,ultimo),6,0,0);
    const chave=base.getFullYear()+'-'+String(base.getMonth()+1).padStart(2,'0');
    if(a.pagos&&a.pagos[chave])continue;
    const avisos=[[-3,'Mensalidade vence em 3 dias',a.nome+' vence dia '+venc.getDate()+'. Toque para abrir e enviar a cobranca.'],
