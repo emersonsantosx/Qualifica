@@ -28,9 +28,9 @@
         <resource-file src="res/drawable-xhdpi/ic_stat_qualifica.png" target="app/src/main/res/drawable-xhdpi/ic_stat_qualifica.png" />
         <resource-file src="res/drawable-xxhdpi/ic_stat_qualifica.png" target="app/src/main/res/drawable-xxhdpi/ic_stat_qualifica.png" />
         <resource-file src="res/drawable-xxxhdpi/ic_stat_qualifica.png" target="app/src/main/res/drawable-xxxhdpi/ic_stat_qualifica.png" />
-        <edit-config file="app/src/main/AndroidManifest.xml" mode="merge" target="/manifest/uses-permission[@android:name='android.permission.WRITE_EXTERNAL_STORAGE']">
+        <config-file target="app/src/main/AndroidManifest.xml" parent="/manifest">
             <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" tools:node="replace" />
-        </edit-config>
+        </config-file>
     </platform>
     <plugin name="cordova-plugin-local-notifications-continued" spec="1.2.4" />
     <plugin name="cordova-plugin-file" spec="8.1.0" />
