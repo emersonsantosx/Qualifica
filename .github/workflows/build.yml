@@ -35,7 +35,6 @@ jobs:
 
       - name: Criar e preparar o projeto
         run: |
-          base64 -d icon.png.b64 > icon.png
           cordova create projeto com.emery.qualifica "Qualifica"
           cd projeto
           rm -rf www/*
