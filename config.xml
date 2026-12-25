@@ -1,0 +1,19 @@
+<?xml version='1.0' encoding='utf-8'?>
+<widget id="com.emery.qualifica" version="1.0.0" xmlns="http://www.w3.org/ns/widgets" xmlns:android="http://schemas.android.com/apk/res/android">
+    <name>Qualifica</name>
+    <description>Gerenciamento de alunos e mensalidades dos Cursos Qualifica.</description>
+    <author email="emery.devsupport@gmail.com">Emerson</author>
+    <content src="index.html" />
+    <icon src="icon.png" />
+    <preference name="Orientation" value="portrait" />
+    <preference name="BackgroundColor" value="#ffffffff" />
+    <preference name="AndroidWindowSplashScreenBackground" value="#FFFFFF" />
+    <preference name="AndroidWindowSplashScreenAnimatedIcon" value="res/splash/android/transparente.xml" />
+    <preference name="AndroidWindowSplashScreenIconBackgroundColor" value="#FFFFFF" />
+    <preference name="DisallowOverscroll" value="true" />
+    <allow-intent href="http://*/*" />
+    <allow-intent href="https://*/*" />
+    <platform name="android">
+        <allow-intent href="market:*" />
+    </platform>
+</widget>
