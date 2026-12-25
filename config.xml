@@ -31,5 +31,5 @@
     </platform>
     <plugin name="cordova-plugin-local-notifications-continued" spec="1.2.4" />
     <plugin name="cordova-plugin-x-socialsharing" spec="6.0.4" />
-    <plugin name="@makiwin/cordova-plugin-saf-mediastore" spec="1.0.15" />
+    <plugin name="cordova-plugin-file" spec="8.1.0" />
 </widget>
