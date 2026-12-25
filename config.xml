@@ -23,6 +23,11 @@
     <allow-intent href="https://*/*" />
     <platform name="android">
         <allow-intent href="market:*" />
+        <resource-file src="res/drawable-mdpi/ic_stat_qualifica.png" target="app/src/main/res/drawable-mdpi/ic_stat_qualifica.png" />
+        <resource-file src="res/drawable-hdpi/ic_stat_qualifica.png" target="app/src/main/res/drawable-hdpi/ic_stat_qualifica.png" />
+        <resource-file src="res/drawable-xhdpi/ic_stat_qualifica.png" target="app/src/main/res/drawable-xhdpi/ic_stat_qualifica.png" />
+        <resource-file src="res/drawable-xxhdpi/ic_stat_qualifica.png" target="app/src/main/res/drawable-xxhdpi/ic_stat_qualifica.png" />
+        <resource-file src="res/drawable-xxxhdpi/ic_stat_qualifica.png" target="app/src/main/res/drawable-xxxhdpi/ic_stat_qualifica.png" />
     </platform>
     <plugin name="cordova-plugin-local-notifications-continued" spec="1.2.4" />
 </widget>

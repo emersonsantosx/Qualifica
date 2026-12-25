@@ -270,14 +270,14 @@ function agendarAgora(){const ln=pluginNotif();if(!ln)return;
                  [0,'Mensalidade vence hoje',a.nome+' vence hoje. Toque para abrir e enviar a cobranca.'],
                  [1,'Mensalidade vencida',a.nome+' venceu ontem e ainda nao consta como pago.']];
    avisos.forEach(function(av,k){const quando=new Date(venc);quando.setDate(quando.getDate()+av[0]);
-    if(quando>agora)lista.push({id:1000+i*100+m*10+k,title:av[1],text:av[2],trigger:{at:quando},foreground:true,androidChannelId:'mensalidades'});});
+    if(quando>agora)lista.push({id:1000+i*100+m*10+k,title:av[1],text:av[2],trigger:{at:quando},foreground:true,androidChannelId:'mensalidades',androidSmallIcon:'res://ic_stat_qualifica',androidColor:'#2563EB'});});
   }});
   if(lista.length)ln.schedule(lista);
  });}
 function testarNotificacao(){const ln=pluginNotif();
  if(!ln){alert('As notificacoes funcionam no aplicativo instalado.');return;}
  ln.hasPermission(function(ok){if(!ok){ln.requestPermission(function(granted){if(granted)testarNotificacao();});return;}
-  ln.schedule({id:999,title:'Teste do Qualifica',text:'Funcionou. Os avisos de mensalidade chegam assim, mesmo com o aplicativo fechado.',trigger:{at:new Date(Date.now()+10000)},foreground:true,androidChannelId:'mensalidades'});
+  ln.schedule({id:999,title:'Teste do Qualifica',text:'Funcionou. Os avisos de mensalidade chegam assim, mesmo com o aplicativo fechado.',trigger:{at:new Date(Date.now()+10000)},foreground:true,androidChannelId:'mensalidades',androidSmallIcon:'res://ic_stat_qualifica',androidColor:'#2563EB'});
   alert('Notificacao agendada para daqui a 10 segundos. Feche o aplicativo e aguarde.');});}
 document.addEventListener('deviceready',function(){const ln=pluginNotif();if(!ln)return;
  if(ln.createChannel)ln.createChannel({id:'mensalidades',name:'Mensalidades',description:'Avisos de vencimento das mensalidades',importance:4,visibility:1});
