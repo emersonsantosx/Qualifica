@@ -44,6 +44,18 @@ jobs:
           pip install --quiet pillow
           mkdir -p ../res/icon/android
           python3 -c "from PIL import Image; im=Image.open('../icon.png'); [im.resize((n,n), Image.LANCZOS).save(f'../res/icon/android/icon-{d}.png') for d,n in [('ldpi',36),('mdpi',48),('hdpi',72),('xhdpi',96),('xxhdpi',144),('xxxhdpi',192)]]"
+          python3 - <<'PYEOF'
+          from PIL import Image
+          import os
+          src=Image.open('../icon.png').convert('RGB').crop((287,130,706,546))
+          px=src.load(); out=Image.new('RGBA',src.size,(255,255,255,0)); op=out.load()
+          for yy in range(src.height):
+           for xx in range(src.width):
+            r,g,b=px[xx,yy]; op[xx,yy]=(255,255,255,max(0,min(255,int((720-(r+g+b))/3))))
+          for d,n in [('mdpi',24),('hdpi',36),('xhdpi',48),('xxhdpi',72),('xxxhdpi',96)]:
+           os.makedirs(f'../res/drawable-{d}',exist_ok=True)
+           out.resize((n,n),Image.LANCZOS).save(f'../res/drawable-{d}/ic_stat_qualifica.png')
+          PYEOF
           cp -r ../res res
           cordova platform add android@15.1.0
 
