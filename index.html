@@ -165,7 +165,7 @@ button{transition:transform .12s,filter .12s}
 <div style="width:44px;height:44px;border-radius:14px;background:#eff6ff;color:#2563EB;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:800;margin-bottom:12px">Q</div>
 <div id="avisoTitulo" style="font-weight:800;font-size:17px;color:#172554"></div>
 <p id="avisoTexto" style="font-size:14px;color:#475569;line-height:1.6;margin:8px 0 16px"></p>
-<button class="pago" style="width:100%;padding:14px;border-radius:12px" onclick="fecharAviso()">Entendi</button></div>
+<div style="display:flex;gap:10px"><button id="avisoCompartilhar" class="zap" style="display:none;flex:1;padding:14px;border-radius:12px" onclick="compartilharBackup()">Compartilhar</button><button id="avisoFechar" class="pago" style="flex:1;padding:14px;border-radius:12px" onclick="fecharAviso()">Entendi</button></div></div>
 <button id="novo" onclick="novoAluno()">+</button>
 <script>
 let dados=JSON.parse(localStorage.getItem('qualifica')||'null');
@@ -177,7 +177,7 @@ function esc(t){return String(t||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&l
 function parseValor(v){return Number(String(v).replace(/\./g,'').replace(',','.'))||0;}
 function valorDoAluno(a){return Number(dados.valores[a.curso]||dados.valores['Informática Básica']||0);}
 
-function aviso(titulo,texto){document.getElementById('avisoTitulo').textContent=titulo;document.getElementById('avisoTexto').textContent=texto;
+let avisoTimer=null;function aviso(titulo,texto,opcoes){opcoes=opcoes||{};document.getElementById('avisoCompartilhar').style.display=opcoes.compartilhar?'block':'none';document.getElementById('avisoFechar').textContent=opcoes.compartilhar?'Fechar':'Entendi';clearTimeout(avisoTimer);if(opcoes.segundos)avisoTimer=setTimeout(fecharAviso,opcoes.segundos*1000);document.getElementById('avisoTitulo').textContent=titulo;document.getElementById('avisoTexto').textContent=texto;
  const f=document.getElementById('fundoAviso'),c=document.getElementById('cartaoAviso');f.style.display='block';c.style.display='block';
  requestAnimationFrame(()=>{f.style.opacity='1';c.style.transform='none';});}
 function fecharAviso(){const f=document.getElementById('fundoAviso'),c=document.getElementById('cartaoAviso');
@@ -232,6 +232,43 @@ function renderHistorico(){const base=new Date();base.setDate(1);base.setMonth(b
  document.getElementById('totalHistorico').textContent=pagos.length+' pagamento'+(pagos.length===1?'':'s')+' · R$ '+total.toFixed(2).replace('.',',');
  document.getElementById('listaHistorico').innerHTML=pagos.length?pagos.map(a=>`<div class="aluno"><div class="topo"><div class="avatar">${esc(a.nome).split(' ').map(p=>p[0]).slice(0,2).join('').toUpperCase()}</div><div class="info"><h3>${esc(a.nome)}</h3><div class="sub">${esc(a.curso)} · pago em ${new Date(a.pagos[chave]).toLocaleDateString('pt-BR')}</div></div><b style="color:#0d9488">R$ ${valorDoAluno(a).toFixed(2).replace('.',',')}</b></div></div>`).join('')
  :'<div class="vazio">Nenhum pagamento registrado neste mês.</div>';}
+function cobrar(i){const a=dados.alunos[i];let dig=a.whats.replace(/\D/g,'');if(dig.length>11&&dig.startsWith('55'))dig=dig.slice(2);const numero='55'+dig;
+ const mesRef=(a.inicio&&chaveMes(new Date())<a.inicio)?a.inicio:chaveMes(new Date());const venc=String(a.dia).padStart(2,'0')+'/'+mesRef.split('-')[1];
+ const hoje=new Date();hoje.setHours(0,0,0,0);const ultimo=new Date(hoje.getFullYear(),hoje.getMonth()+1,0).getDate();const pr=mesRef.split('-');const dataVenc=new Date(pr[0],pr[1]-1,Math.min(a.dia,new Date(pr[0],pr[1],0).getDate()));const dif=Math.round((dataVenc-hoje)/86400000);
+ const modelo=dif>0?dados.msgs.antes:(dif===0?dados.msgs.hoje:dados.msgs.depois);
+ const texto=modelo.replaceAll('{nome}',a.resp||a.nome).replaceAll('{valor}',valorDoAluno(a).toFixed(2).replace('.',',')).replaceAll('{vencimento}',venc).replaceAll('{dias}',String(Math.abs(dif))).replace('em 1 dias','em 1 dia').replace('há 1 dias','há 1 dia');
+ window.open('https://wa.me/'+numero+'?text='+encodeURIComponent(texto),'_blank');}
+function marcarPago(i){dados.alunos[i].pagos[chaveMes(new Date())]=new Date().toISOString();gravar();render();}
+function desfazerPago(i){delete dados.alunos[i].pagos[chaveMes(new Date())];gravar();render();}
+function novoAluno(){editando=-1;document.getElementById('formTitulo').textContent='Novo aluno';
+ ['fNome','fResp','fWhats'].forEach(id=>document.getElementById(id).value='');document.getElementById('fDia').value=10;document.getElementById('fInicio').value=chaveMes(new Date());
+ document.getElementById('excluir').style.display='none';mostrar('telaForm');}
+function editarAluno(i){editando=i;const a=dados.alunos[i];document.getElementById('formTitulo').textContent='Editar aluno';
+ fNome.value=a.nome;fResp.value=a.resp||'';fWhats.value=a.whats;fCurso.value=a.curso;fDia.value=a.dia;fInicio.value=a.inicio||chaveMes(new Date());
+ document.getElementById('excluir').style.display='block';mostrar('telaForm');}
+function salvarAluno(){const a={nome:fNome.value.trim(),resp:fResp.value.trim(),whats:fWhats.value.trim(),curso:fCurso.value,dia:Math.max(1,Math.min(31,Number(fDia.value)||10)),inicio:fInicio.value||chaveMes(new Date()),pagos:editando>=0?dados.alunos[editando].pagos:{}};
+ if(!a.nome||a.whats.replace(/\D/g,'').length<10){aviso('Falta um dado','Preencha o nome e o WhatsApp com DDD para salvar o aluno.');return;}
+ if(editando>=0)dados.alunos[editando]=a;else dados.alunos.push(a);
+ gravar();mostrar('telaInicio');render();}
+function excluirAluno(){if(editando>=0&&confirm('Excluir este aluno?')){dados.alunos.splice(editando,1);gravar();mostrar('telaInicio');render();}}
+function salvarConfig(){dados.valores['Informática Básica']=parseValor(cfgValorBasica.value)||dados.valores['Informática Básica'];dados.valores['Informática Básica e Avançada']=parseValor(cfgValorAvancada.value)||dados.valores['Informática Básica e Avançada'];dados.msgs={antes:cfgMsgAntes.value,hoje:cfgMsgHoje.value,depois:cfgMsgDepois.value};gravar();render();aviso('Tudo salvo','Os valores e as mensagens foram atualizados.');}
+let ultimoBackup=null;
+function backup(){const texto=JSON.stringify(dados,null,2);ultimoBackup=texto;
+ if(window.cordova&&cordova.plugins&&cordova.plugins.safMediastore){
+  const b64=btoa(unescape(encodeURIComponent(texto)));
+  cordova.plugins.safMediastore.writeFile({data:b64,filename:'qualifica-backup.json'})
+   .then(function(){aviso('Backup exportado','O arquivo qualifica-backup.json foi salvo nos Downloads do celular.',{compartilhar:true,segundos:3});})
+   .catch(function(){aviso('Não foi possível exportar','Tente de novo. Se continuar assim, avise o Emerson.');});
+  return;}
+ const b=new Blob([texto],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='qualifica-backup.json';a.click();
+ aviso('Backup exportado','O arquivo qualifica-backup.json foi salvo nos Downloads do celular.',{compartilhar:true,segundos:3});}
+function compartilharBackup(){fecharAviso();const texto=ultimoBackup||JSON.stringify(dados,null,2);
+ if(window.cordova&&window.resolveLocalFileSystemURL&&window.plugins&&window.plugins.socialsharing){
+  window.resolveLocalFileSystemURL(cordova.file.cacheDirectory,function(dir){
+   dir.getFile('qualifica-backup.json',{create:true},function(arq){
+    arq.createWriter(function(w){w.onwriteend=function(){
+      window.plugins.socialsharing.shareWithOptions({message:'Backup dos alunos dos Cursos Qualifica',subject:'Backup Qualifica',files:[arq.nativeURL],chooserTitle:'Compartilhar backup'},function(){},function(){});};
+     w.write(new Blob([texto],{type:'application/json'}));},function(){});},function(){});});}}
 function cobrar(i){const a=dados.alunos[i];let dig=a.whats.replace(/\D/g,'');if(dig.length>11&&dig.startsWith('55'))dig=dig.slice(2);const numero='55'+dig;
  const mesRef=(a.inicio&&chaveMes(new Date())<a.inicio)?a.inicio:chaveMes(new Date());const venc=String(a.dia).padStart(2,'0')+'/'+mesRef.split('-')[1];
  const hoje=new Date();hoje.setHours(0,0,0,0);const ultimo=new Date(hoje.getFullYear(),hoje.getMonth()+1,0).getDate();const pr=mesRef.split('-');const dataVenc=new Date(pr[0],pr[1]-1,Math.min(a.dia,new Date(pr[0],pr[1],0).getDate()));const dif=Math.round((dataVenc-hoje)/86400000);
