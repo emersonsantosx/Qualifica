@@ -212,7 +212,7 @@ function mudarMesHistorico(d){mesHistOffset=Math.min(0,mesHistOffset+d);renderHi
 function renderHistorico(){const base=new Date();base.setDate(1);base.setMonth(base.getMonth()+mesHistOffset);
  const chave=chaveMes(base);const nome=base.toLocaleDateString('pt-BR',{month:'long',year:'numeric'});
  document.getElementById('tituloHistorico').textContent='Pagamentos de '+base.toLocaleDateString('pt-BR',{month:'long'});
- document.getElementById('mesHistorico').textContent=nome;
+ document.getElementById('mesHistorico').textContent=nome.charAt(0).toUpperCase()+nome.slice(1);
  document.getElementById('setaProximoMes').style.opacity=mesHistOffset===0?'.35':'1';
  const pagos=dados.alunos.filter(a=>a.pagos[chave]).sort((x,y)=>new Date(y.pagos[chave])-new Date(x.pagos[chave]));
  const total=pagos.reduce((t,a)=>t+valorDoAluno(a),0);
