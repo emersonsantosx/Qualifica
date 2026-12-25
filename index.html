@@ -108,7 +108,7 @@ button{transition:transform .12s,filter .12s}
 <label>Responsável (se houver)</label><input id="fResp">
 <label>WhatsApp com DDD</label><input id="fWhats" inputmode="tel" placeholder="(91) 99999-9999">
 <label>Curso</label><select id="fCurso"><option>Informática Básica</option><option>Informática Básica e Avançada</option></select>
-<label>Dia do vencimento</label><input id="fDia" type="number" min="1" max="31" value="10">
+<label>Dia do vencimento</label><input id="fDia" type="number" min="1" max="31" value="10"><label>Primeiro vencimento</label><input id="fInicio" type="month"><p style="font-size:12.5px;color:#94a3b8;line-height:1.6;margin-top:8px">Mês em que a primeira mensalidade vence. Se o aluno entrou perto do dia escolhido, deixe para o mês seguinte.</p>
 <div class="acoes"><button class="editar" style="flex:1" onclick="mostrar('telaInicio')">Voltar</button>
 <button class="pago" style="flex:2" onclick="salvarAluno()">Salvar aluno</button></div>
 <button id="excluir" class="editar" style="width:100%;margin-top:10px;color:#b91c1c;display:none" onclick="excluirAluno()">Excluir aluno</button>
@@ -186,6 +186,7 @@ function gravar(){localStorage.setItem('qualifica',JSON.stringify(dados));if(typ
 function mostrar(id){document.querySelectorAll('.tela').forEach(t=>t.classList.remove('ativa'));document.getElementById(id).classList.add('ativa');document.getElementById('novo').style.display=id==='telaInicio'?'block':'none';window.scrollTo(0,0);}
 function chaveMes(d){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');}
 function status(a){const hoje=new Date();hoje.setHours(0,0,0,0);
+ if(a.inicio&&chaveMes(hoje)<a.inicio){const p=a.inicio.split('-');const d=new Date(p[0],p[1]-1,1);return{tipo:'futuro',texto:'COMEÇA EM '+d.toLocaleDateString('pt-BR',{month:'long'}).toUpperCase(),dias:999,naoComecou:true};}
  if(a.pagos[chaveMes(hoje)])return{tipo:'ok',texto:'PAGO'};
  const ultimo=new Date(hoje.getFullYear(),hoje.getMonth()+1,0).getDate();const venc=new Date(hoje.getFullYear(),hoje.getMonth(),Math.min(a.dia,ultimo));
  const dias=Math.round((venc-hoje)/864e5);
@@ -197,13 +198,13 @@ addEventListener('scroll',()=>document.querySelector('.topo-app').classList.togg
 }
 function render(){const busca=document.getElementById('busca').value.toLowerCase();
  let nA=0,nV=0,nO=0;const ordem={atraso:0,aviso:1,futuro:2,ok:3};
- const itens=dados.alunos.map((a,i)=>({a,i,s:status(a)}));
+ const itens=dados.alunos.map((a,i)=>({a,i,s:status(a)}));const ativos=itens.filter(x=>!x.s.naoComecou);
  itens.forEach(x=>{if(x.s.tipo==='atraso')nA++;else if(x.s.tipo==='aviso')nV++;else if(x.s.tipo==='ok')nO++;});
  document.getElementById('nAtraso').textContent=nA;document.getElementById('nAviso').textContent=nV;document.getElementById('nOk').textContent=nO;
- document.getElementById('totalMes').textContent='R$ '+itens.filter(x=>x.s.tipo==='ok').reduce((t,x)=>t+valorDoAluno(x.a),0).toFixed(2).replace('.',',');const esp=itens.reduce((t,x)=>t+valorDoAluno(x.a),0);document.getElementById('barra').style.width=(esp?itens.filter(x=>x.s.tipo==='ok').reduce((t,x)=>t+valorDoAluno(x.a),0)/esp*100:0)+'%';document.getElementById('resumoMes').textContent=nO+' de '+itens.length+' mensalidades recebidas';
+ document.getElementById('totalMes').textContent='R$ '+itens.filter(x=>x.s.tipo==='ok').reduce((t,x)=>t+valorDoAluno(x.a),0).toFixed(2).replace('.',',');const esp=ativos.reduce((t,x)=>t+valorDoAluno(x.a),0);document.getElementById('barra').style.width=(esp?itens.filter(x=>x.s.tipo==='ok').reduce((t,x)=>t+valorDoAluno(x.a),0)/esp*100:0)+'%';document.getElementById('resumoMes').textContent=nO+' de '+ativos.length+' mensalidades recebidas';
  const fmt=v=>'R$ '+v.toFixed(2).replace('.',',');
- document.getElementById('esperadoMes').textContent=fmt(itens.reduce((t,x)=>t+valorDoAluno(x.a),0));
- document.getElementById('pendenteMes').textContent=fmt(itens.filter(x=>x.s.tipo!=='ok').reduce((t,x)=>t+valorDoAluno(x.a),0));
+ document.getElementById('esperadoMes').textContent=fmt(ativos.reduce((t,x)=>t+valorDoAluno(x.a),0));
+ document.getElementById('pendenteMes').textContent=fmt(ativos.filter(x=>x.s.tipo!=='ok').reduce((t,x)=>t+valorDoAluno(x.a),0));
  const mp=new Date();mp.setMonth(mp.getMonth()-1);const chaveAnt=chaveMes(mp);
  const pagosAnt=dados.alunos.filter(a=>a.pagos[chaveAnt]).reduce((t,a)=>t+valorDoAluno(a),0);const recebido=itens.filter(x=>x.s.tipo==='ok').reduce((t,x)=>t+valorDoAluno(x.a),0);
  const nomeMes=d=>d.toLocaleDateString('pt-BR',{month:'long'});
@@ -232,20 +233,20 @@ function renderHistorico(){const base=new Date();base.setDate(1);base.setMonth(b
  document.getElementById('listaHistorico').innerHTML=pagos.length?pagos.map(a=>`<div class="aluno"><div class="topo"><div class="avatar">${esc(a.nome).split(' ').map(p=>p[0]).slice(0,2).join('').toUpperCase()}</div><div class="info"><h3>${esc(a.nome)}</h3><div class="sub">${esc(a.curso)} · pago em ${new Date(a.pagos[chave]).toLocaleDateString('pt-BR')}</div></div><b style="color:#0d9488">R$ ${valorDoAluno(a).toFixed(2).replace('.',',')}</b></div></div>`).join('')
  :'<div class="vazio">Nenhum pagamento registrado neste mês.</div>';}
 function cobrar(i){const a=dados.alunos[i];let dig=a.whats.replace(/\D/g,'');if(dig.length>11&&dig.startsWith('55'))dig=dig.slice(2);const numero='55'+dig;
- const venc=String(a.dia).padStart(2,'0')+'/'+String(new Date().getMonth()+1).padStart(2,'0');
- const hoje=new Date();hoje.setHours(0,0,0,0);const ultimo=new Date(hoje.getFullYear(),hoje.getMonth()+1,0).getDate();const dataVenc=new Date(hoje.getFullYear(),hoje.getMonth(),Math.min(a.dia,ultimo));const dif=Math.round((dataVenc-hoje)/86400000);
+ const mesRef=(a.inicio&&chaveMes(new Date())<a.inicio)?a.inicio:chaveMes(new Date());const venc=String(a.dia).padStart(2,'0')+'/'+mesRef.split('-')[1];
+ const hoje=new Date();hoje.setHours(0,0,0,0);const ultimo=new Date(hoje.getFullYear(),hoje.getMonth()+1,0).getDate();const pr=mesRef.split('-');const dataVenc=new Date(pr[0],pr[1]-1,Math.min(a.dia,new Date(pr[0],pr[1],0).getDate()));const dif=Math.round((dataVenc-hoje)/86400000);
  const modelo=dif>0?dados.msgs.antes:(dif===0?dados.msgs.hoje:dados.msgs.depois);
  const texto=modelo.replaceAll('{nome}',a.resp||a.nome).replaceAll('{valor}',valorDoAluno(a).toFixed(2).replace('.',',')).replaceAll('{vencimento}',venc).replaceAll('{dias}',String(Math.abs(dif))).replace('em 1 dias','em 1 dia').replace('há 1 dias','há 1 dia');
  window.open('https://wa.me/'+numero+'?text='+encodeURIComponent(texto),'_blank');}
 function marcarPago(i){dados.alunos[i].pagos[chaveMes(new Date())]=new Date().toISOString();gravar();render();}
 function desfazerPago(i){delete dados.alunos[i].pagos[chaveMes(new Date())];gravar();render();}
 function novoAluno(){editando=-1;document.getElementById('formTitulo').textContent='Novo aluno';
- ['fNome','fResp','fWhats'].forEach(id=>document.getElementById(id).value='');document.getElementById('fDia').value=10;
+ ['fNome','fResp','fWhats'].forEach(id=>document.getElementById(id).value='');document.getElementById('fDia').value=10;document.getElementById('fInicio').value=chaveMes(new Date());
  document.getElementById('excluir').style.display='none';mostrar('telaForm');}
 function editarAluno(i){editando=i;const a=dados.alunos[i];document.getElementById('formTitulo').textContent='Editar aluno';
- fNome.value=a.nome;fResp.value=a.resp||'';fWhats.value=a.whats;fCurso.value=a.curso;fDia.value=a.dia;
+ fNome.value=a.nome;fResp.value=a.resp||'';fWhats.value=a.whats;fCurso.value=a.curso;fDia.value=a.dia;fInicio.value=a.inicio||chaveMes(new Date());
  document.getElementById('excluir').style.display='block';mostrar('telaForm');}
-function salvarAluno(){const a={nome:fNome.value.trim(),resp:fResp.value.trim(),whats:fWhats.value.trim(),curso:fCurso.value,dia:Math.max(1,Math.min(31,Number(fDia.value)||10)),pagos:editando>=0?dados.alunos[editando].pagos:{}};
+function salvarAluno(){const a={nome:fNome.value.trim(),resp:fResp.value.trim(),whats:fWhats.value.trim(),curso:fCurso.value,dia:Math.max(1,Math.min(31,Number(fDia.value)||10)),inicio:fInicio.value||chaveMes(new Date()),pagos:editando>=0?dados.alunos[editando].pagos:{}};
  if(!a.nome||a.whats.replace(/\D/g,'').length<10){aviso('Falta um dado','Preencha o nome e o WhatsApp com DDD para salvar o aluno.');return;}
  if(editando>=0)dados.alunos[editando]=a;else dados.alunos.push(a);
  gravar();mostrar('telaInicio');render();}
@@ -314,7 +315,7 @@ function agendarAgora(){const ln=pluginNotif();if(!ln)return;
   dados.alunos.forEach(function(a,i){for(let m=0;m<4;m++){const base=new Date(agora.getFullYear(),agora.getMonth()+m,1);
    const ultimo=new Date(base.getFullYear(),base.getMonth()+1,0).getDate();
    const venc=new Date(base.getFullYear(),base.getMonth(),Math.min(a.dia,ultimo),6,0,0);
-   const chave=base.getFullYear()+'-'+String(base.getMonth()+1).padStart(2,'0');
+   const chave=base.getFullYear()+'-'+String(base.getMonth()+1).padStart(2,'0');if(a.inicio&&chave<a.inicio)continue;
    if(a.pagos&&a.pagos[chave])continue;
    const avisos=[[-3,'Mensalidade vence em 3 dias',a.nome+' vence dia '+venc.getDate()+'. Toque para abrir e enviar a cobranca.'],
                  [0,'Mensalidade vence hoje',a.nome+' vence hoje. Toque para abrir e enviar a cobranca.'],
