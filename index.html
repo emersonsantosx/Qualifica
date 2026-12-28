@@ -334,6 +334,22 @@ function testarNotificacao(){const ln=pluginNotif();
  ln.hasPermission(function(ok){if(!ok){ln.requestPermission(function(granted){if(granted)testarNotificacao();});return;}
   ln.schedule({id:999,title:'Teste do Qualifica',text:'Funcionou. Os avisos de mensalidade chegam assim, mesmo com o aplicativo fechado.',trigger:{at:new Date(Date.now()+10000)},foreground:true,androidChannelId:'mensalidades',androidSmallIcon:'res://ic_stat_qualifica',androidColor:'#2563EB'});
   alert('Notificacao agendada para daqui a 10 segundos. Feche o aplicativo e aguarde.');});}
+// Botao voltar do sistema: navega dentro do app e nunca fecha o aplicativo.
+// Fecha aviso, cartao de nome e menu; volta das telas para o inicio; no inicio nao faz nada
+// (sair continua pelo gesto ou botao de inicio do aparelho).
+let ultimoVoltar=0;
+function voltarSistema(){const agora=Date.now();if(agora-ultimoVoltar<300)return;ultimoVoltar=agora;
+ const visivel=id=>{const e=document.getElementById(id);return e&&e.style.display&&e.style.display!=='none';};
+ if(visivel('fundoAviso')){fecharAviso();return;}
+ if(visivel('fundoEditarNome')){fecharEditarNome();return;}
+ if(document.getElementById('gaveta').classList.contains('aberta')){fecharMenu();return;}
+ if(visivel('primeiraVez')||visivel('bemVindo')||document.getElementById('abertura'))return;
+ const foco=document.activeElement;
+ if(foco&&/INPUT|TEXTAREA|SELECT/.test(foco.tagName)){foco.blur();return;}
+ const ativa=document.querySelector('.tela.ativa');
+ if(ativa&&ativa.id!=='telaInicio')mostrar('telaInicio');}
+document.addEventListener('backbutton',voltarSistema,false);
+document.addEventListener('deviceready',function(){document.addEventListener('backbutton',voltarSistema,false);},false);
 document.addEventListener('deviceready',function(){const ln=pluginNotif();if(!ln)return;
  if(ln.createChannel)ln.createChannel({id:'mensalidades',name:'Mensalidades',description:'Avisos de vencimento das mensalidades',importance:4,visibility:1});
  ln.hasPermission(function(ok){if(ok)agendarAgora();else ln.requestPermission(function(granted){if(granted)agendarAgora();});});
