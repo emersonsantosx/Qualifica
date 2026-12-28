@@ -40,6 +40,7 @@ jobs:
           rm -rf www/*
           cp ../index.html www/index.html
           cp ../config.xml .
+          if [ -f ../icon.png.b64 ]; then base64 -d ../icon.png.b64 > ../icon.png; fi
           cp ../icon.png .
           pip install --quiet pillow
           mkdir -p ../res/icon/android
@@ -47,7 +48,7 @@ jobs:
           python3 - <<'PYEOF'
           from PIL import Image
           import os
-          src=Image.open('../icon.png').convert('RGB').crop((287,130,706,546))
+          src=Image.open('../icon.png').convert('RGB').crop((111,112,911,912))
           px=src.load(); out=Image.new('RGBA',src.size,(255,255,255,0)); op=out.load()
           for yy in range(src.height):
            for xx in range(src.width):
