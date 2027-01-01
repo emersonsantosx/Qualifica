@@ -13,6 +13,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -84,6 +85,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
@@ -91,9 +93,13 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
@@ -122,10 +128,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import dev.chrisbanes.haze.HazeTint
-import dev.chrisbanes.haze.hazeEffect
-import dev.chrisbanes.haze.hazeSource
-import dev.chrisbanes.haze.rememberHazeState
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -176,7 +178,18 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        // App sempre claro: icones escuros nas duas barras mesmo com
+        // o sistema em modo escuro, sem depender do tema do aparelho.
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT,
+            ),
+            navigationBarStyle = SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT,
+            ),
+        )
         criarCanalAvisos(this)
         pedidoInicio = intent?.getBooleanExtra("abrirInicio", false) == true
         setContent {
@@ -264,7 +277,19 @@ fun AppQualifica(
     val historicoState = rememberLazyListState()
     var alturaTopoPx by remember { mutableIntStateOf(0) }
     val alturaTopo = with(LocalDensity.current) { alturaTopoPx.toDp() }
-    val estadoDesfoque = rememberHazeState()
+    // Camada que grava a tela para o cabecalho redesenhar o trecho
+    // atras dele desfocado (RenderEffect, Android 12+). Abaixo disso
+    // nao grava nada e o cabecalho usa so o veu de reserva.
+    val camadaConteudo = rememberGraphicsLayer()
+    val densidadeAtual = LocalDensity.current
+    val efeitoDesfoque = remember(densidadeAtual) {
+        if (Build.VERSION.SDK_INT >= 31) {
+            val raio = with(densidadeAtual) { 20.dp.toPx() }
+            BlurEffect(raio, raio, TileMode.Clamp)
+        } else {
+            null
+        }
+    }
     val rolou = listaInicioState.firstVisibleItemIndex > 0 ||
         listaInicioState.firstVisibleItemScrollOffset > 24 ||
         formScrollState.value > 24 || configScrollState.value > 24 ||
@@ -442,7 +467,25 @@ fun AppQualifica(
             if (versao >= 0) { // recompoe sem resetar busca, filtro e rolagem
                 Box(Modifier.fillMaxSize()) {
                     AnimatedContent(
-                        modifier = Modifier.fillMaxSize().hazeSource(estadoDesfoque),
+                        modifier = Modifier.fillMaxSize().then(
+                            if (Build.VERSION.SDK_INT >= 31) {
+                                Modifier.drawWithContent {
+                                    camadaConteudo.record(
+                                        this,
+                                        layoutDirection,
+                                        IntSize(
+                                            size.width.roundToInt(),
+                                            size.height.roundToInt(),
+                                        ),
+                                    ) {
+                                        this@drawWithContent.drawContent()
+                                    }
+                                    drawLayer(camadaConteudo)
+                                }
+                            } else {
+                                Modifier
+                            },
+                        ),
                         targetState = tela,
                         transitionSpec = {
                             (fadeIn(tween(220)) + slideInVertically(tween(320)) { it / 24 })
@@ -556,23 +599,43 @@ fun AppQualifica(
                         }
                     }
                     // Cabecalho fixo sobre a rolagem, desfoque de verdade
-                    // como o backdrop-filter do antigo: blur de 20 dp e
-                    // fundo cinza claro a 72%. Abaixo do Android 12 o
-                    // Haze usa o veu translucido de reserva.
+                    // como o backdrop-filter do antigo: a camada gravada
+                    // da tela e redesenhada aqui com BlurEffect de 20 dp
+                    // (RenderEffect, Android 12+) sob veu cinza claro a
+                    // 72%. Abaixo do Android 12, so o veu de reserva a
+                    // 92%, sem gravar camada nenhuma.
                     Box(
                         Modifier
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
-                            .onGloballyPositioned { alturaTopoPx = it.size.height }
-                            .hazeEffect(estadoDesfoque) {
-                                backgroundColor = Fundo
-                                tints = listOf(HazeTint(Fundo.copy(alpha = 0.72f)))
-                                blurRadius = 20.dp
-                                noiseFactor = 0f
-                                fallbackTint = HazeTint(Fundo.copy(alpha = 0.92f))
-                                inputScale = 0.8f
-                            },
+                            .onGloballyPositioned { alturaTopoPx = it.size.height },
                     ) {
+                        if (efeitoDesfoque != null) {
+                            Box(
+                                Modifier
+                                    .matchParentSize()
+                                    .graphicsLayer {
+                                        clip = true
+                                        renderEffect = efeitoDesfoque
+                                    }
+                                    .drawWithContent {
+                                        drawLayer(camadaConteudo)
+                                    },
+                            )
+                        }
+                        Box(
+                            Modifier
+                                .matchParentSize()
+                                .background(
+                                    Fundo.copy(
+                                        alpha = if (efeitoDesfoque != null) {
+                                            0.72f
+                                        } else {
+                                            0.92f
+                                        },
+                                    ),
+                                ),
+                        )
                         Column(Modifier.statusBarsPadding()) {
                             TopoApp(
                                 nomeUsuario = d.nomeUsuario,

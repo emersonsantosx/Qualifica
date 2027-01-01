@@ -1,7 +1,8 @@
+import java.net.HttpURLConnection
 import java.net.URI
 import java.security.MessageDigest
 import java.util.Base64
-import java.util.zip.ZipInputStream
+import java.util.zip.ZipFile
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.tasks.Input
@@ -73,13 +74,38 @@ abstract class BaixarInter : DefaultTask() {
         pastaFontes.mkdirs()
         val pastaAssets = destinoAssets.get().asFile
         pastaAssets.mkdirs()
-        val digest = MessageDigest.getInstance("SHA-256")
-        val encontrados = mutableSetOf<String>()
-        URI(url.get()).toURL().openStream().use { entrada ->
-            val conferindo = java.security.DigestInputStream(entrada, digest)
-            ZipInputStream(conferindo).use { zip ->
-                var item = zip.nextEntry
-                while (item != null) {
+        // Baixa para arquivo temporario e confere o SHA-256 do
+        // arquivo completo antes de extrair qualquer coisa. Conferir
+        // sobre o stream de entrada nao bastava: o ZipInputStream nao
+        // consome o pacote inteiro, entao o hash saia parcial.
+        val arquivo = temporaryDir.resolve("inter.zip")
+        try {
+            val conexao = URI(url.get()).toURL()
+                .openConnection() as HttpURLConnection
+            conexao.connectTimeout = 30_000
+            conexao.readTimeout = 60_000
+            conexao.inputStream.use { entrada ->
+                arquivo.outputStream().use { saida -> entrada.copyTo(saida) }
+            }
+            val digest = MessageDigest.getInstance("SHA-256")
+            arquivo.inputStream().use { entrada ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val lidos = entrada.read(buffer)
+                    if (lidos < 0) break
+                    digest.update(buffer, 0, lidos)
+                }
+            }
+            val obtido = digest.digest()
+                .joinToString("") { "%02x".format(it) }
+            check(obtido == sha256.get()) {
+                "SHA-256 do pacote da Inter nao confere: $obtido"
+            }
+            val encontrados = mutableSetOf<String>()
+            ZipFile(arquivo).use { zip ->
+                val itens = zip.entries()
+                while (itens.hasMoreElements()) {
+                    val item = itens.nextElement()
                     val destino = when {
                         item.name in pesos ->
                             pastaFontes.resolve(pesos.getValue(item.name))
@@ -88,19 +114,20 @@ abstract class BaixarInter : DefaultTask() {
                         else -> null
                     }
                     if (destino != null) {
-                        destino.outputStream().use { zip.copyTo(it) }
+                        zip.getInputStream(item).use { entrada ->
+                            destino.outputStream().use { saida ->
+                                entrada.copyTo(saida)
+                            }
+                        }
                         encontrados += item.name
                     }
-                    item = zip.nextEntry
                 }
             }
-        }
-        val obtido = digest.digest().joinToString("") { "%02x".format(it) }
-        check(obtido == sha256.get()) {
-            "SHA-256 do pacote da Inter nao confere: $obtido"
-        }
-        check(encontrados.containsAll(pesos.keys + "LICENSE.txt")) {
-            "Pacote da Inter sem todos os pesos: $encontrados"
+            check(encontrados.containsAll(pesos.keys + "LICENSE.txt")) {
+                "Pacote da Inter sem todos os pesos: $encontrados"
+            }
+        } finally {
+            arquivo.delete()
         }
     }
 }
@@ -180,7 +207,6 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.animation:animation")
     implementation("androidx.compose.material3:material3")
-    implementation("dev.chrisbanes.haze:haze:1.7.3")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }
