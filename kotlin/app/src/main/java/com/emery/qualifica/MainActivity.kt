@@ -518,6 +518,26 @@ fun AppQualifica(
     var exportando by remember { mutableStateOf(false) }
     var importando by remember { mutableStateOf(false) }
     var ultimoVoltar by remember { mutableStateOf(0L) }
+    // Ultimo estado confirmado no disco: mutacao que nao grava
+    // (disco cheio, teto) volta para ele, memoria e disco nao
+    // divergem mostrando PAGO que some ao fechar.
+    var ultimoGravadoJson by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(dados) {
+        ultimoGravadoJson = dados?.let { dadosParaJson(it) }
+    }
+    // Virada de meia-noite com o app aberto: status e resumo nao
+    // ficam no mes de ontem ate interagir.
+    LaunchedEffect(Unit) {
+        while (true) {
+            val agora = java.time.LocalDateTime.now()
+            val proxima = agora.toLocalDate().plusDays(1).atStartOfDay()
+            delay(
+                java.time.Duration.between(agora, proxima).toMillis() +
+                    1000,
+            )
+            versao++
+        }
+    }
     var tempoEsgotadoAbertura by remember { mutableStateOf(false) }
     var buscaInicio by remember { mutableStateOf("") }
     var filtroInicio by remember { mutableStateOf("todos") }
@@ -587,13 +607,11 @@ fun AppQualifica(
         derivedStateOf { WindowInsets.ime.getBottom(densidade) > 0 }
     }
 
-    // Aviso novo substitui o anterior chamando o aoDescartar dele
-    // (recusa de permissao, por exemplo, nao se perde na troca).
+    // Aviso novo substitui o anterior SEM chamar o aoDescartar dele:
+    // substituicao nao e recusa do usuario (cartao de permissao
+    // trocado pelo aviso de importacao nao pode gravar recusa que
+    // ninguem deu). Recusa so no Cancelar/voltar explicitos.
     fun mostrarAviso(novo: AvisoCartao) {
-        val anterior = aviso
-        if (anterior != null && anterior !== novo) {
-            anterior.aoDescartar?.invoke()
-        }
         avisoId++
         aviso = novo
     }
@@ -611,8 +629,15 @@ fun AppQualifica(
         val d = dados ?: return false
         val sucesso = try {
             gravarDados(ctx, d, imediato)
+            ultimoGravadoJson = dadosParaJson(d)
             true
         } catch (e: Exception) {
+            // Restaura o ultimo estado do disco: a mutacao que
+            // falhou nao fica na tela nem entra numa gravacao
+            // posterior bem-sucedida sem o usuario saber.
+            val reserva = ultimoGravadoJson
+                ?: carregarDados(ctx)?.let { dadosParaJson(it) }
+            reserva?.let { dadosDeJson(it) }?.let { dados = it }
             mostrarAviso(
                 AvisoCartao(
                     "Não foi possível salvar",
@@ -748,6 +773,9 @@ fun AppQualifica(
         val pendenteNoInicio = migracaoPendente(ctx)
         val recuperacaoFeitaNoInicio = recuperacaoHttpsFeita(ctx)
         migrarDoCordova(ctx) { migrado, confirmado, descartados ->
+            // Importacao/exportacao em andamento: a resposta tardia
+            // nao adota antigos por cima do backup recem-importado.
+            if (importando || exportando) return@migrarDoCordova
             if ((pendenteNoInicio && !migracaoPendente(ctx)) ||
                 (!recuperacaoFeitaNoInicio && recuperacaoHttpsFeita(ctx))
             ) {
@@ -806,6 +834,15 @@ fun AppQualifica(
         if (salvo != null) {
             dados = salvo
             agendarAvisos(ctx, salvo)
+            if (ultimosDescartadosCarga > 0) {
+                mostrarAviso(AvisoCartao(
+                    "Alguns cadastros não foram lidos",
+                    "$ultimosDescartadosCarga cadastro(s) salvo(s) " +
+                        "neste celular não puderam ser lidos e ficaram " +
+                        "fora da lista. Confira os alunos ou importe " +
+                        "um backup pelo menu.",
+                ))
+            }
             if (migracaoPendente(ctx) ||
                 deveTentarRecuperacaoHttps(ctx) ||
                 !migracaoConcluida(ctx)
@@ -1009,6 +1046,12 @@ fun AppQualifica(
     // Voltou das configuracoes: concedeu, reagenda; continuou negado,
     // guarda a recusa e nao pergunta de novo na proxima abertura.
     LaunchedEffect(retornoConfig) {
+        // Conceder notificacao fora do fluxo do cartao (configuracoes
+        // do sistema com o app vivo) tambem reagenda e mostra o
+        // lembrete perdido, sem duplicar (jaAvisados protege).
+        if (retornoConfig > 0 && notificacoesPermitidas(ctx)) {
+            dados?.let { agendarAvisos(ctx, it) }
+        }
         if (aguardandoExato) {
             aguardandoExato = false
             if (podeAlarmeExato(ctx)) {
@@ -1247,7 +1290,23 @@ fun AppQualifica(
         }
     }
 
-    fun exportarBackup() {
+    fun exportarBackup(forcar: Boolean = false) {
+        // Exportar com migracao pendente e tela vazia sobrescreveria
+        // o backup bom dos Downloads com um vazio, justamente a rede
+        // de seguranca da migracao: confirma antes.
+        if (!forcar && migracaoPendente(ctx) &&
+            dados?.alunos.isNullOrEmpty()
+        ) {
+            mostrarAviso(AvisoCartao(
+                "Recuperação ainda pendente",
+                "Os alunos da versão antiga ainda não foram lidos. " +
+                    "Exportar agora pode substituir o backup dos " +
+                    "Downloads por um arquivo vazio.",
+                acao = "Exportar mesmo assim",
+                aoConfirmar = { exportarBackup(forcar = true) },
+            ))
+            return
+        }
         if (exportando || importando) {
             mostrarAviso(
                 AvisoCartao(
@@ -1281,6 +1340,17 @@ fun AppQualifica(
         // mistura a lista no meio da exportacao. So gravar o arquivo
         // vai para fora da thread principal.
         val texto = dadosParaJson(d)
+        // Nao exporta o que a propria importacao recusaria.
+        if (!jsonGravavel(texto) ||
+            texto.toByteArray(Charsets.UTF_8).size > LIMITE_BACKUP_BYTES
+        ) {
+            mostrarAviso(AvisoCartao(
+                "Não foi possível exportar",
+                "Os dados atuais passam do tamanho de um backup " +
+                    "importável. O arquivo anterior não foi alterado.",
+            ))
+            return
+        }
         escopo.launch {
             try {
                 val uri = withContext(Dispatchers.IO) {
@@ -1435,6 +1505,15 @@ fun AppQualifica(
                                     ) {
                                         a.pagos[chaveMes(LocalDate.now())] =
                                             Instant.now().toString()
+                                        // Teto de pagos sem beco: poda
+                                        // os meses mais antigos.
+                                        while (a.pagos.size >
+                                            MAX_PAGOS_POR_ALUNO
+                                        ) {
+                                            a.pagos.remove(
+                                                a.pagos.keys.min(),
+                                            )
+                                        }
                                         gravar(imediato = true)
                                     }
                                 },
@@ -1626,7 +1705,16 @@ fun AppQualifica(
                     // salvandoAluno cobre a chegada ao inicio: o
                     // segundo toque de um toque duplo em Salvar aluno
                     // ou Excluir nao cai no + e reabre o cadastro.
-                    if (!salvandoAluno && podeEditar()) {
+                    if (!salvandoAluno && podeEditar() &&
+                        d.alunos.size >= MAX_ALUNOS
+                    ) {
+                        mostrarAviso(AvisoCartao(
+                            "Limite de alunos",
+                            "O aplicativo guarda até $MAX_ALUNOS " +
+                                "alunos. Exclua um cadastro antigo " +
+                                "para cadastrar outro.",
+                        ))
+                    } else if (!salvandoAluno && podeEditar()) {
                         prepararRascunhoAluno(-1)
                         editando = -1
                         formAberturaId++

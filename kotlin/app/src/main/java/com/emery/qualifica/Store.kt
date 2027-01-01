@@ -135,6 +135,11 @@ fun recuperarReservaSeFaltar(destino: File): Boolean {
 // travar toda abertura.
 const val LIMITE_DADOS_BYTES = 16 * 1024 * 1024
 
+// Quantos cadastros a leitura tolerante do arquivo proprio deixou
+// de fora na ultima carga: a tela avisa em vez de sumir em silencio.
+@Volatile var ultimosDescartadosCarga: Int = 0
+    private set
+
 fun carregarDados(ctx: Context): Dados? = synchronized(travaDados) {
     val f = arquivoDados(ctx)
     runCatching { recuperarReservaSeFaltar(f) }
@@ -172,7 +177,9 @@ fun carregarDados(ctx: Context): Dados? = synchronized(travaDados) {
         // der pela leitura tolerante. A importacao de backup continua
         // estrita; isto e so a recuperacao do arquivo do aparelho.
         guardarCopiaCorrompida()
-        dados = dadosDeJsonTolerante(texto)?.dados
+        val tolerante = dadosDeJsonTolerante(texto)
+        ultimosDescartadosCarga = tolerante?.descartados ?: 0
+        dados = tolerante?.dados
     }
     if (dados == null) {
         guardarCopiaCorrompida()
@@ -219,10 +226,12 @@ fun gravarDados(ctx: Context, dados: Dados, imediato: Boolean = false) {
         if (!bytesCabemNoArquivo(bytes)) {
             throw IOException("dados acima do teto de leitura")
         }
+        // Pendencia antes da escrita: processo morto no meio nao
+        // deixa reagendamento sem registro.
+        marcarReagendamentoPendente(ctx)
         escreverAtomico(arquivoDados(ctx)) { saida ->
             saida.write(bytes)
         }
-        marcarReagendamentoPendente(ctx)
         geracaoReagendamento++
         val geracao = geracaoReagendamento
         reagendamentoPendente?.let { handlerAvisos.removeCallbacks(it) }
@@ -248,6 +257,11 @@ fun gravarDados(ctx: Context, dados: Dados, imediato: Boolean = false) {
             }
             reagendamentoPendente = tarefa
             handlerAvisos.postDelayed(tarefa, 600)
+            // Alarme persistente curto: fechar o app pelo recentes
+            // nos 600 ms mata o runnable, e sem renovacao anterior
+            // nenhum aviso existiria. O receiver de renovacao le do
+            // disco e reagenda tudo, sobrevivendo ao processo.
+            agendarRenovacaoEm(ctx, 700)
         }
     }
 }
@@ -269,7 +283,7 @@ fun guardarCopiaAntesImportar(ctx: Context) {
 
 // Backup tem teto de tamanho: arquivo gigante nao e backup do Qualifica
 // e nao pode travar nem estourar a memoria na importacao.
-const val LIMITE_BACKUP_BYTES = 5 * 1024 * 1024
+const val LIMITE_BACKUP_BYTES = LIMITE_DADOS_BYTES
 
 private fun lerBytesLimitado(entrada: InputStream, limite: Int): ByteArray {
     val saida = java.io.ByteArrayOutputStream()
@@ -287,6 +301,14 @@ private fun lerBytesLimitado(entrada: InputStream, limite: Int): ByteArray {
 
 fun lerBackupLimitado(entrada: InputStream, limite: Int = LIMITE_BACKUP_BYTES): String {
     val bytes = lerBytesLimitado(entrada, limite)
+    // Editor que salva em UTF-16 (com BOM) nao pode virar arquivo
+    // nao reconhecido: decodifica pelo BOM antes do UTF-8 estrito.
+    if (bytes.size >= 2 &&
+        ((bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) ||
+            (bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()))
+    ) {
+        return String(bytes, Charsets.UTF_16).removePrefix("\uFEFF")
+    }
     // Backup nosso e UTF-8. Arquivo salvo em outra codificacao
     // (editor antigo em ANSI, por exemplo) decodificado com
     // substituicao importaria nomes e curso com caractere quebrado
@@ -337,6 +359,7 @@ fun migrarDoCordova(ctx: Context, aoMigrar: (Dados?, Boolean, Int) -> Unit) {
     var vaziosConfirmados = 0
     var falhas = 0
     var candidatoVazio: ResultadoMigracao? = null
+    var principalComAlunos: ResultadoMigracao? = null
     fun responder(d: Dados?, confirmado: Boolean, descartados: Int = 0) {
         if (!respondeu) {
             respondeu = true
@@ -349,8 +372,15 @@ fun migrarDoCordova(ctx: Context, aoMigrar: (Dados?, Boolean, Int) -> Unit) {
     fun tentarOrigem(i: Int) {
         if (respondeu) return
         if (i >= origens.size) {
+            val principal = principalComAlunos
             val candidato = candidatoVazio
-            if (candidato != null) {
+            if (principal != null) {
+                responder(
+                    principal.dados,
+                    falhas == 0,
+                    principal.descartados,
+                )
+            } else if (candidato != null) {
                 responder(
                     candidato.dados,
                     falhas == 0,
@@ -434,15 +464,33 @@ fun migrarDoCordova(ctx: Context, aoMigrar: (Dados?, Boolean, Int) -> Unit) {
                                         }
                                     }
                                     else -> encerrarTentativa {
-                                        // Com falha anterior, o dado da
-                                        // reserva nao confirma a
-                                        // migracao: a origem que falhou
-                                        // pode ter alunos mais novos.
-                                        responder(
-                                            lido.dados,
-                                            falhas == 0,
-                                            lido.descartados,
-                                        )
+                                        val principal = principalComAlunos
+                                        when {
+                                            principal != null -> responder(
+                                                mesclarAlunosAntigos(
+                                                    principal.dados,
+                                                    lido.dados,
+                                                ),
+                                                falhas == 0,
+                                                principal.descartados +
+                                                    lido.descartados,
+                                            )
+                                            i + 1 < origens.size -> {
+                                                // Alunos na origem nova nao
+                                                // encerram a busca: a
+                                                // antiga pode ter alunos
+                                                // que nunca vieram para
+                                                // ca, e eles sumiriam em
+                                                // silencio ao confirmar.
+                                                principalComAlunos = lido
+                                                tentarOrigem(i + 1)
+                                            }
+                                            else -> responder(
+                                                lido.dados,
+                                                falhas == 0,
+                                                lido.descartados,
+                                            )
+                                        }
                                     }
                                 }
                             }

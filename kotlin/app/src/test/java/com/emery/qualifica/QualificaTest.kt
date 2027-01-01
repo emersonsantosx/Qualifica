@@ -1003,4 +1003,32 @@ class QualificaTest {
         assertEquals(MAX_LEMBRETES_POR_VEZ, limitados.size)
         assertEquals(1, limitados.first().id)
     }
+
+    @Test
+    fun mesclaAlunosDasDuasOrigens() {
+        val principal = Dados()
+        principal.alunos.add(aluno(pagos = mutableMapOf(
+            "2027-01" to "2027-01-05T12:00:00Z",
+        )))
+        val reserva = Dados()
+        reserva.alunos.add(aluno(pagos = mutableMapOf(
+            "2026-12" to "2026-12-05T12:00:00Z",
+        )))
+        reserva.alunos.add(
+            Aluno("Beto", "", "91988887777", CURSO_BASICA, 10, "2026-12"),
+        )
+        val mesclado = mesclarAlunosAntigos(principal, reserva)
+        assertEquals(2, mesclado.alunos.size)
+        assertEquals(2, mesclado.alunos[0].pagos.size)
+    }
+
+    @Test
+    fun inicioComEspacosImporta() {
+        val d = Dados()
+        d.alunos.add(aluno())
+        val json = dadosParaJson(d).replace(
+            "\"2026-12\"", "\" 2026-12 \"",
+        )
+        assertEquals(1, dadosDeJson(json)?.alunos?.size)
+    }
 }

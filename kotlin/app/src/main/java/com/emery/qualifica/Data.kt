@@ -461,7 +461,8 @@ fun dadosDeJson(texto: String): Dados? {
             cursoLido.length > MAX_CURSO
         ) return null
         if (!whatsValido(whats)) return null
-        if (inicioLido.isNotEmpty() && !mesValido(inicioLido)) return null
+        val inicioLimpo = inicioLido.trim()
+        if (inicioLimpo.isNotEmpty() && !mesValido(inicioLimpo)) return null
         val dia = when (val bruto = aj.opt("dia")) {
             null, JSONObject.NULL -> 10
             is Number -> {
@@ -504,7 +505,7 @@ fun dadosDeJson(texto: String): Dados? {
                 whats = whats.trim(),
                 curso = cursoLido.trim().ifEmpty { CURSO_BASICA },
                 dia = dia,
-                inicio = inicioLido,
+                inicio = inicioLimpo,
                 pagos = pagos,
             ),
         )
@@ -629,6 +630,38 @@ fun dadosDeJsonTolerante(texto: String): ResultadoMigracao? {
         )
     }
     return ResultadoMigracao(d, descartados)
+}
+
+// Mescla alunos da origem reserva que nao existem na principal:
+// o Cordova pode ter alunos nas duas origens (abriu na nova, cadastrou
+// um, os antigos ficaram na velha). Config e alunos da principal
+// vencem; pagos do mesmo aluno entram em uniao por mes.
+fun mesclarAlunosAntigos(principal: Dados, reserva: Dados): Dados {
+    fun chave(a: Aluno) = listOf(
+        a.nome.trim().lowercase(PT_BR),
+        digitosWhats(a.whats) ?: digitosNormalizados(a.whats),
+        a.dia.toString(), a.curso.trim(), a.inicio,
+    ).joinToString("|")
+    val porChave = principal.alunos.associateBy { chave(it) }
+    for (a in reserva.alunos) {
+        val existente = porChave[chave(a)]
+        if (existente == null) {
+            if (principal.alunos.size < MAX_ALUNOS) {
+                principal.alunos.add(
+                    a.copy(pagos = a.pagos.toMutableMap()),
+                )
+            }
+        } else {
+            for ((mes, quando) in a.pagos) {
+                if (mes !in existente.pagos &&
+                    existente.pagos.size < MAX_PAGOS_POR_ALUNO
+                ) {
+                    existente.pagos[mes] = quando
+                }
+            }
+        }
+    }
+    return principal
 }
 
 // Resumo do mes igual ao cartao do inicio: recebido, esperado, pendente,

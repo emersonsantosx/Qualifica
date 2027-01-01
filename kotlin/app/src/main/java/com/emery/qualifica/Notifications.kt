@@ -464,6 +464,31 @@ private fun agendarRenovacao(ctx: Context): Boolean = runCatching {
     true
 }.getOrDefault(false)
 
+// Renovacao curta persistente (processo morto nos 600 ms do
+// reagendamento agrupado): mesmo receiver da renovacao de 30 dias,
+// que le do disco e reagenda tudo.
+fun agendarRenovacaoEm(ctx: Context, atrasoMs: Long) {
+    runCatching {
+        val am = ctx.getSystemService(AlarmManager::class.java)
+            ?: return@runCatching
+        val millis = System.currentTimeMillis() + atrasoMs
+        val pi = intentRenovacao(ctx)
+        try {
+            if (podeAlarmeExato(ctx)) {
+                am.setExactAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP, millis, pi,
+                )
+            } else {
+                am.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP, millis, pi,
+                )
+            }
+        } catch (e: SecurityException) {
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, pi)
+        }
+    }
+}
+
 // Mostra e diz se mostrou de verdade: quem chama so registra como
 // avisado quando retorna true.
 fun mostrarAviso(ctx: Context, aviso: Aviso): Boolean {
