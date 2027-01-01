@@ -53,8 +53,15 @@ data class Aviso(
     val momento: Int = -1,
 )
 
+// Dia e curso entram na chave: dois cadastros com mesmo nome e mesmo
+// WhatsApp (dois cursos, dias diferentes) nao podem dividir a chave,
+// senao o receiver valida o aviso de um pelo pagamento e pelo
+// vencimento do outro e o registro de ja avisado cala o segundo.
+// "|" dentro de nome ou curso vira "/" para nao quebrar a leitura
+// das partes (mes e momento sao as duas ultimas).
 private fun chaveAviso(a: Aluno, mes: YearMonth, momento: Int): String =
-    a.nome + "|" + a.whats.filter { it.isDigit() } + "|" +
+    a.nome.replace("|", "/") + "|" + a.whats.filter { it.isDigit() } +
+        "|" + a.dia + "|" + a.curso.replace("|", "/") + "|" +
         chaveMes(mes) + "|" + momento
 
 // Titulo e texto pelo dia real em que o aviso aparece, nao pelo dia em
@@ -123,6 +130,23 @@ fun avisosPara(dados: Dados, agora: LocalDateTime = LocalDateTime.now()): List<A
     }
     return lista
 }
+
+// O Android aceita no maximo 500 alarmes por aplicativo
+// (MAX_ALARMS_PER_UID) e lanca IllegalStateException alem disso.
+// Com 4 meses x 3 momentos por aluno, 42 alunos ja estouravam: os
+// primeiros da lista ficavam com todos os meses, os demais sem aviso
+// nenhum, e a excecao derrubava abrir, gravar e o receiver. Agenda
+// os mais proximos primeiro, com folga para a renovacao: cada disparo
+// e a renovacao de 30 dias reagendam e o horizonte rola, entao o
+// aviso distante entra na lista antes de chegar a vez dele.
+const val MAX_ALARMES_AGENDADOS = 450
+
+fun selecionarAvisosParaAgendar(
+    avisos: List<Aviso>,
+    limite: Int = MAX_ALARMES_AGENDADOS,
+): List<Aviso> =
+    avisos.sortedWith(compareBy<Aviso> { it.quando }.thenBy { it.id })
+        .take(limite.coerceAtLeast(0))
 
 // Aviso perdido com o aparelho desligado ou o aplicativo fechado: se o
 // aviso do dia ou de 1 dia depois ja passou (ontem ou hoje) e continua
@@ -235,12 +259,17 @@ fun registrarAvisado(ctx: Context, chave: String) {
         val atuais = jaAvisados(ctx).toMutableSet()
         atuais.add(chave)
         // So guarda o mes atual e o anterior: chave antiga nao volta.
+        // O mes e a penultima parte da chave, no formato atual e no
+        // anterior a inclusao de dia e curso.
         val limite = chaveMes(YearMonth.now().minusMonths(1))
         atuais.removeAll { parte ->
-            val mes = parte.split("|").getOrNull(2).orEmpty()
+            val partes = parte.split("|")
+            val mes = partes.getOrNull(partes.size - 2).orEmpty()
             mes.isNotEmpty() && mes < limite
         }
-        prefsAvisos(ctx).edit().putStringSet("avisados", atuais).apply()
+        // Commit, nao apply: se o processo morrer logo depois de
+        // mostrar, o registro nao pode se perder e repetir o aviso.
+        prefsAvisos(ctx).edit().putStringSet("avisados", atuais).commit()
     }
 }
 
@@ -265,7 +294,7 @@ fun permissaoRecusada(ctx: Context, qual: String): Boolean =
 
 fun marcarPermissaoRecusada(ctx: Context, qual: String) {
     ctx.getSharedPreferences("permissoes", Context.MODE_PRIVATE)
-        .edit().putBoolean("recusou-$qual", true).apply()
+        .edit().putBoolean("recusou-$qual", true).commit()
 }
 
 fun permissaoJaPedida(ctx: Context, qual: String): Boolean =
@@ -274,7 +303,7 @@ fun permissaoJaPedida(ctx: Context, qual: String): Boolean =
 
 fun marcarPermissaoPedida(ctx: Context, qual: String) {
     ctx.getSharedPreferences("permissoes", Context.MODE_PRIVATE)
-        .edit().putBoolean("pediu-$qual", true).apply()
+        .edit().putBoolean("pediu-$qual", true).commit()
 }
 
 fun podeAlarmeExato(ctx: Context): Boolean {
@@ -350,16 +379,31 @@ fun mostrarAviso(ctx: Context, aviso: Aviso): Boolean {
 fun agendarAvisos(ctx: Context, dados: Dados) {
     // Cancelar e reagendar sob a mesma trava da gravacao: dois
     // reagendamentos ao mesmo tempo nao deixam lista pela metade.
+    // Reagendar nunca derruba quem chamou: gravar ja gravou o arquivo
+    // antes, e anunciar "nao salvou" ou fechar o aplicativo por um
+    // alarme recusado seria pior que o aviso atrasado. A pendencia
+    // gravada faz a proxima abertura ou o boot tentar de novo.
     synchronized(travaDados) {
+     try {
         criarCanalAvisos(ctx)
         val am = ctx.getSystemService(AlarmManager::class.java) ?: return
-        // Cancela os ids agendados da vez anterior, guardados em
-        // preferencias: excluir aluno nao deixa aviso orfao para tras.
+        val novos = selecionarAvisosParaAgendar(avisosPara(dados))
+        val ids = novos.map { it.id }.toMutableList()
+        // Com aluno cadastrado sempre fica a renovacao silenciosa,
+        // mesmo sem aviso nos proximos 4 meses: e ela que rola o
+        // horizonte quando o primeiro aviso futuro esta alem dele.
+        if (dados.alunos.isNotEmpty()) ids.add(ID_RENOVACAO)
+        // Cancela so os ids que sairam da lista, guardados em
+        // preferencias: excluir aluno nao deixa aviso orfao, e id que
+        // continua e sobrescrito pelo agendamento novo com o mesmo
+        // PendingIntent. Cancelar todos e reagendar todos a cada
+        // Recebi era centenas de chamadas ao sistema na tela.
         // Tenta as acoes atuais e a intent sem acao das versoes
         // anteriores, para alarme antigo nao sobreviver a atualizacao.
         val prefs = prefsAvisos(ctx)
-        val anteriores = prefs.getStringSet("ids", emptySet()) ?: emptySet()
-        for (id in anteriores.mapNotNull { it.toIntOrNull() }) {
+        val anteriores = (prefs.getStringSet("ids", emptySet())
+            ?: emptySet()).mapNotNull { it.toIntOrNull() }.toSet()
+        for (id in anteriores - ids.toSet()) {
             for (acao in listOf<String?>(ACAO_AVISO, ACAO_RENOVAR, null)) {
                 val intent = Intent(ctx, AvisoReceiver::class.java)
                 if (acao != null) intent.action = acao
@@ -377,10 +421,13 @@ fun agendarAvisos(ctx: Context, dados: Dados) {
             }
         }
         val podeExato = podeAlarmeExato(ctx)
-        fun agendarUm(quando: LocalDateTime, pi: PendingIntent) {
+        // False quando o sistema recusa por teto de alarmes: insistir
+        // nos seguintes so repetiria a recusa. A renovacao ja ficou
+        // agendada e rola a lista na proxima rodada.
+        fun agendarUm(quando: LocalDateTime, pi: PendingIntent): Boolean {
             val millis = quando.atZone(ZoneId.systemDefault())
                 .toInstant().toEpochMilli()
-            try {
+            return try {
                 if (podeExato) {
                     am.setExactAndAllowWhileIdle(
                         AlarmManager.RTC_WAKEUP,
@@ -394,25 +441,32 @@ fun agendarAvisos(ctx: Context, dados: Dados) {
                         pi,
                     )
                 }
+                true
             } catch (e: SecurityException) {
-                am.setAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP,
-                    millis,
-                    pi,
-                )
+                try {
+                    am.setAndAllowWhileIdle(
+                        AlarmManager.RTC_WAKEUP,
+                        millis,
+                        pi,
+                    )
+                    true
+                } catch (e2: Exception) {
+                    false
+                }
+            } catch (e: IllegalStateException) {
+                false
             }
         }
-        val novos = avisosPara(dados)
-        val ids = novos.map { it.id }.toMutableList()
-        // Com aluno cadastrado sempre fica a renovacao silenciosa,
-        // mesmo sem aviso nos proximos 4 meses: e ela que rola o
-        // horizonte quando o primeiro aviso futuro esta alem dele.
-        if (dados.alunos.isNotEmpty()) ids.add(ID_RENOVACAO)
         prefs.edit()
-            .putStringSet("ids", ids.map { it.toString() }.toSet()).apply()
-        for (aviso in novos) agendarUm(aviso.quando, intentAviso(ctx, aviso))
+            .putStringSet("ids", ids.map { it.toString() }.toSet())
+            .commit()
+        // Renovacao primeiro: mesmo se o teto barrar avisos, o
+        // horizonte continua rolando sem abrir o aplicativo.
         if (dados.alunos.isNotEmpty()) {
             agendarUm(quandoRenovacao(), intentRenovacao(ctx))
+        }
+        for (aviso in novos) {
+            if (!agendarUm(aviso.quando, intentAviso(ctx, aviso))) break
         }
         limparReagendamentoPendente(ctx)
         // Lembrete do aviso que passou com o aparelho desligado, uma
@@ -422,6 +476,10 @@ fun agendarAvisos(ctx: Context, dados: Dados) {
                 registrarAvisado(ctx, perdido.chave)
             }
         }
+     } catch (e: Exception) {
+        // Pendencia continua gravada para a proxima tentativa.
+        marcarReagendamentoPendente(ctx)
+     }
     }
 }
 
@@ -447,11 +505,13 @@ class AvisoReceiver : BroadcastReceiver() {
             chave !in jaAvisados(ctx)
         ) {
             val partes = chave.split("|")
+            // Mes e momento sao as duas ultimas partes da chave, no
+            // formato atual e no anterior a dia e curso.
             val mesTexto = intent.getStringExtra("mes")
-                ?: partes.getOrNull(2).orEmpty()
+                ?: partes.getOrNull(partes.size - 2).orEmpty()
             val momento = intent.getIntExtra(
                 "momento",
-                partes.getOrNull(3)?.toIntOrNull() ?: -1,
+                partes.lastOrNull()?.toIntOrNull() ?: -1,
             )
             val mes = runCatching { YearMonth.parse(mesTexto) }.getOrNull()
             val aluno = if (mes != null && momento in 0..2) {

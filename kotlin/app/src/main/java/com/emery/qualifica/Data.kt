@@ -258,12 +258,24 @@ fun dadosParaJson(d: Dados): String {
     return o.toString(2)
 }
 
+// Backup salvo por editor de texto pode vir com BOM no comeco: sem
+// tirar, o JSONObject recusa um backup valido do proprio aplicativo.
+private fun limparJson(texto: String): String =
+    texto.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+
+// O que vai para o arquivo proprio tem que voltar na leitura estrita:
+// se algum caminho da tela montar dado fora do padrao (numero com
+// digito a mais, nome ou mensagem acima do teto), gravar assim faria
+// a proxima abertura tratar todos os alunos como arquivo corrompido.
+// Quem grava confere antes e mantem o arquivo anterior intacto.
+fun jsonGravavel(json: String): Boolean = dadosDeJson(json) != null
+
 // Le o JSON atual e tambem os formatos antigos que o Cordova aceitava:
 // valor unico antigo e msg unica antiga viram valores/msgs padrao, igual
 // a migracao que o proprio index.html fazia ao abrir.
 fun dadosDeJson(texto: String): Dados? {
     val o = try {
-        JSONObject(texto)
+        JSONObject(limparJson(texto))
     } catch (e: Exception) {
         return null
     }
@@ -406,7 +418,7 @@ data class ResultadoMigracao(val dados: Dados, val descartados: Int)
 // em dadosDeJson. Retorna null so quando nem a estrutura basica existe.
 fun dadosDeJsonTolerante(texto: String): ResultadoMigracao? {
     val o = try {
-        JSONObject(texto)
+        JSONObject(limparJson(texto))
     } catch (e: Exception) {
         return null
     }

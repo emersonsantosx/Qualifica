@@ -56,10 +56,17 @@ fun marcarRecuperacaoHttpsFeita(ctx: Context) {
         .edit().putBoolean("recuperacaoHttps", true).commit()
 }
 
+fun recuperacaoHttpsFeita(ctx: Context): Boolean =
+    ctx.getSharedPreferences("migracao", Context.MODE_PRIVATE)
+        .getBoolean("recuperacaoHttps", false)
+
 // Escreve em temporario no mesmo diretorio, sincroniza e renomeia por
 // cima: o destino nunca fica truncado no meio de uma falha. Se o
-// rename falhar, apaga o destino e tenta de novo; persistindo a falha,
-// lanca em vez de copiar por cima truncando o arquivo bom.
+// rename direto falhar, o destino antigo vai para uma reserva antes
+// da segunda tentativa e volta se ela tambem falhar: apagar o destino
+// antes de confirmar o novo deixaria o aparelho sem arquivo nenhum.
+// No fim sincroniza o diretorio, para o rename sobreviver a uma
+// queda de energia logo depois da gravacao.
 private fun escreverAtomico(destino: File, escrever: (FileOutputStream) -> Unit) {
     val tmp = File(destino.parentFile, destino.name + ".tmp")
     FileOutputStream(tmp).use { saida ->
@@ -67,9 +74,35 @@ private fun escreverAtomico(destino: File, escrever: (FileOutputStream) -> Unit)
         saida.flush()
         runCatching { saida.fd.sync() }
     }
-    if (tmp.renameTo(destino)) return
-    destino.delete()
-    if (tmp.renameTo(destino)) return
+    fun sincronizarDiretorio() {
+        runCatching {
+            val fd = android.system.Os.open(
+                destino.parentFile?.path ?: ".",
+                android.system.OsConstants.O_RDONLY,
+                0,
+            )
+            try {
+                android.system.Os.fsync(fd)
+            } finally {
+                android.system.Os.close(fd)
+            }
+        }
+    }
+    if (tmp.renameTo(destino)) {
+        sincronizarDiretorio()
+        return
+    }
+    val reserva = File(destino.parentFile, destino.name + ".bak")
+    reserva.delete()
+    val guardouReserva = destino.exists() && destino.renameTo(reserva)
+    if (tmp.renameTo(destino)) {
+        if (guardouReserva) reserva.delete()
+        sincronizarDiretorio()
+        return
+    }
+    if (guardouReserva && !destino.exists()) {
+        reserva.renameTo(destino)
+    }
     tmp.delete()
     throw IOException("nao foi possivel gravar " + destino.name)
 }
@@ -83,10 +116,26 @@ private fun copiarAtomico(origem: File, destino: File) {
 fun carregarDados(ctx: Context): Dados? = synchronized(travaDados) {
     val f = arquivoDados(ctx)
     if (!f.exists()) return@synchronized null
-    val dados = try {
-        dadosDeJson(f.readText())
+    val texto = try {
+        f.readText()
     } catch (e: Exception) {
         null
+    }
+    var dados = texto?.let { dadosDeJson(it) }
+    if (dados == null && texto != null) {
+        // Arquivo proprio fora do padrao estrito (gravado por versao
+        // anterior sem a validacao de hoje, por exemplo numero com
+        // digito a mais ou mensagem longa demais) nao pode apagar
+        // todos os alunos: guarda a copia original e recupera o que
+        // der pela leitura tolerante. A importacao de backup continua
+        // estrita; isto e so a recuperacao do arquivo do aparelho.
+        runCatching {
+            copiarAtomico(
+                f,
+                File(ctx.filesDir, "qualifica-dados.corrompido.json"),
+            )
+        }
+        dados = dadosDeJsonTolerante(texto)?.dados
     }
     if (dados == null) {
         // Arquivo ilegivel nao some em silencio: guarda copia antes de
@@ -115,6 +164,12 @@ private var reagendamentoPendente: Runnable? = null
 fun gravarDados(ctx: Context, dados: Dados, imediato: Boolean = false) {
     synchronized(travaDados) {
         val json = dadosParaJson(dados)
+        // Nunca grava o que a leitura estrita recusaria na proxima
+        // abertura: lanca antes de tocar no arquivo, que continua
+        // com os alunos anteriores, e a tela avisa que nao salvou.
+        if (!jsonGravavel(json)) {
+            throw IOException("dados fora do padrao de leitura")
+        }
         escreverAtomico(arquivoDados(ctx)) { saida ->
             saida.write(json.toByteArray(Charsets.UTF_8))
         }
@@ -175,11 +230,19 @@ fun lerBackupLimitado(entrada: InputStream, limite: Int = LIMITE_BACKUP_BYTES): 
 // nada da origem: se algo der errado, o backup importavel continua
 // sendo a rede de seguranca, como combinado antes de instalar por cima.
 //
-// Regras de confirmacao: dado legivel em qualquer origem vence na
-// hora; vazio so e confirmado se as duas origens responderem vazias;
-// erro ou estrutura ilegivel numa origem tenta a outra, e se a outra
-// estiver vazia o resultado NAO e confirmado (a origem que falhou pode
-// ter os alunos), entao nao grava vazio nem encerra a migracao.
+// Regras de confirmacao:
+// - Alunos legiveis na origem mais nova (https) vencem na hora.
+// - Origem legivel mas sem alunos NAO encerra a busca: o Cordova
+//   criava o cadastro vazio ao abrir na origem nova, e os alunos
+//   podiam continuar na origem antiga. So confirma o vazio quando a
+//   outra origem tambem respondeu vazia ou sem alunos.
+// - Erro ou estrutura ilegivel numa origem tenta a outra. Alunos
+//   achados na reserva depois de uma falha voltam sem confirmacao:
+//   podem ser usados, mas a migracao fica pendente para tentar a
+//   origem que falhou na proxima abertura, em vez de encerrar e
+//   perder alunos mais novos que estejam nela.
+// - "null" gravado e o mesmo vazio que o app antigo tratava criando
+//   o cadastro novo; nao segura a migracao pendente para sempre.
 //
 // Erro de JavaScript nao e localStorage vazio: o script responde com
 // sentinela (__VAZIO__, __DADOS__ ou __ERRO__) dentro de try/catch.
@@ -190,18 +253,30 @@ fun migrarDoCordova(ctx: Context, aoMigrar: (Dados?, Boolean, Int) -> Unit) {
     )
     var respondeu = false
     var vaziosConfirmados = 0
+    var falhas = 0
+    var candidatoVazio: ResultadoMigracao? = null
     fun responder(d: Dados?, confirmado: Boolean, descartados: Int = 0) {
         if (!respondeu) {
             respondeu = true
             aoMigrar(d, confirmado, descartados)
         }
     }
-    // Tenta a origem de indice i; ao falhar ou vir vazia, passa para a
-    // proxima. So responde no fim da lista ou ao achar dado legivel.
+    // Tenta a origem de indice i; ao falhar, vir vazia ou vir sem
+    // alunos, passa para a proxima. So responde no fim da lista ou
+    // ao achar alunos na origem mais nova.
     fun tentarOrigem(i: Int) {
         if (respondeu) return
         if (i >= origens.size) {
-            responder(null, vaziosConfirmados == origens.size)
+            val candidato = candidatoVazio
+            if (candidato != null) {
+                responder(
+                    candidato.dados,
+                    falhas == 0,
+                    candidato.descartados,
+                )
+            } else {
+                responder(null, vaziosConfirmados == origens.size)
+            }
             return
         }
         var tentativaEncerrada = false
@@ -217,13 +292,24 @@ fun migrarDoCordova(ctx: Context, aoMigrar: (Dados?, Boolean, Int) -> Unit) {
             web = view
             view.settings.javaScriptEnabled = true
             view.settings.domStorageEnabled = true
+            // A origem antiga file:// precisa de acesso a arquivo
+            // ligado de forma explicita: o padrao varia com a versao
+            // do Android e do WebView. A pagina e nossa, invisivel e
+            // sem navegacao; so o script de leitura roda nela.
+            view.settings.allowFileAccess = true
+            view.settings.allowContentAccess = false
             view.webViewClient = object : android.webkit.WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     if (tentativaEncerrada) return
                     view?.evaluateJavascript(
                         "(function(){try{" +
                             "var v=localStorage.getItem('qualifica');" +
-                            "return (v===null||v==='')?'__VAZIO__':'__DADOS__'+v;" +
+                            "if(v===null||v===''||v==='null')return '__VAZIO__';" +
+                            // Dado antigo gigante nao e cadastro de
+                            // escola e nao pode estourar a memoria da
+                            // abertura: vira falha e fica pendente.
+                            "if(v.length>10485760)return '__ERRO__';" +
+                            "return '__DADOS__'+v;" +
                             "}catch(e){return '__ERRO__';}})()",
                     ) { resultado ->
                         val texto = try {
@@ -240,21 +326,45 @@ fun migrarDoCordova(ctx: Context, aoMigrar: (Dados?, Boolean, Int) -> Unit) {
                                 val lido = dadosDeJsonTolerante(
                                     texto.removePrefix("__DADOS__"),
                                 )
-                                if (lido == null) {
-                                    // Estrutura ilegivel nao confirma
-                                    // nada: tenta a outra origem.
-                                    encerrarTentativa { tentarOrigem(i + 1) }
-                                } else {
-                                    encerrarTentativa {
+                                when {
+                                    lido == null -> {
+                                        // Estrutura ilegivel nao confirma
+                                        // nada: tenta a outra origem.
+                                        encerrarTentativa {
+                                            falhas++
+                                            tentarOrigem(i + 1)
+                                        }
+                                    }
+                                    lido.dados.alunos.isEmpty() -> {
+                                        // Legivel sem alunos pode ser o
+                                        // cadastro vazio que o Cordova
+                                        // criou na origem nova: guarda
+                                        // como candidato e procura os
+                                        // alunos na outra origem.
+                                        encerrarTentativa {
+                                            if (candidatoVazio == null) {
+                                                candidatoVazio = lido
+                                            }
+                                            tentarOrigem(i + 1)
+                                        }
+                                    }
+                                    else -> encerrarTentativa {
+                                        // Com falha anterior, o dado da
+                                        // reserva nao confirma a
+                                        // migracao: a origem que falhou
+                                        // pode ter alunos mais novos.
                                         responder(
                                             lido.dados,
-                                            true,
+                                            falhas == 0,
                                             lido.descartados,
                                         )
                                     }
                                 }
                             }
-                            else -> encerrarTentativa { tentarOrigem(i + 1) }
+                            else -> encerrarTentativa {
+                                falhas++
+                                tentarOrigem(i + 1)
+                            }
                         }
                     }
                 }
@@ -265,7 +375,10 @@ fun migrarDoCordova(ctx: Context, aoMigrar: (Dados?, Boolean, Int) -> Unit) {
                     error: android.webkit.WebResourceError?,
                 ) {
                     if (request?.isForMainFrame == true) {
-                        encerrarTentativa { tentarOrigem(i + 1) }
+                        encerrarTentativa {
+                            falhas++
+                            tentarOrigem(i + 1)
+                        }
                     }
                 }
             }
@@ -280,10 +393,16 @@ fun migrarDoCordova(ctx: Context, aoMigrar: (Dados?, Boolean, Int) -> Unit) {
             )
             android.os.Handler(android.os.Looper.getMainLooper())
                 .postDelayed({
-                    encerrarTentativa { tentarOrigem(i + 1) }
+                    encerrarTentativa {
+                        falhas++
+                        tentarOrigem(i + 1)
+                    }
                 }, 3000)
         } catch (e: Exception) {
-            encerrarTentativa { tentarOrigem(i + 1) }
+            encerrarTentativa {
+                falhas++
+                tentarOrigem(i + 1)
+            }
         }
     }
     tentarOrigem(0)

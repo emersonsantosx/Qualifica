@@ -580,6 +580,79 @@ class QualificaTest {
     }
 
     @Test
+    fun backupComBomImporta() {
+        val texto = "\uFEFF" +
+            """{"alunos":[{"nome":"Ana","whats":"91999999999","dia":5}]}"""
+        assertEquals(1, dadosDeJson(texto)!!.alunos.size)
+        assertEquals(1, dadosDeJsonTolerante(texto)!!.dados.alunos.size)
+    }
+
+    @Test
+    fun dadoForaDoPadraoNaoEhGravavel() {
+        // Numero com digito a mais, nome e mensagem acima do teto:
+        // gravar assim faria a proxima abertura recusar todos.
+        val d = Dados()
+        d.alunos.add(
+            Aluno("Ana", "", "919999999999", CURSO_BASICA, 5, "2027-01"),
+        )
+        assertFalse(jsonGravavel(dadosParaJson(d)))
+        val e = Dados(msgAntes = "x".repeat(MAX_MSG + 1))
+        assertFalse(jsonGravavel(dadosParaJson(e)))
+        val ok = Dados()
+        ok.alunos.add(aluno())
+        assertTrue(jsonGravavel(dadosParaJson(ok)))
+    }
+
+    @Test
+    fun tetoDeAlarmesAgendaOsMaisProximos() {
+        // 100 alunos x 4 meses x 3 momentos = 1200 avisos, acima dos
+        // 500 alarmes por aplicativo do Android: agenda o teto com
+        // os mais proximos, todos os alunos no primeiro mes.
+        val d = Dados()
+        repeat(100) { i ->
+            d.alunos.add(
+                Aluno(
+                    "Aluno $i", "", "91999999999", CURSO_BASICA, 10,
+                    "2027-01",
+                ),
+            )
+        }
+        val todos = avisosPara(d, LocalDateTime.of(2027, 1, 1, 0, 0))
+        assertEquals(1200, todos.size)
+        val selecionados = selecionarAvisosParaAgendar(todos)
+        assertEquals(MAX_ALARMES_AGENDADOS, selecionados.size)
+        assertTrue(MAX_ALARMES_AGENDADOS < 500)
+        val janeiro = selecionados.filter { it.quando.monthValue == 1 }
+        assertEquals(300, janeiro.size)
+        assertTrue(
+            selecionados.all {
+                it.quando <= LocalDateTime.of(2027, 2, 11, 6, 0)
+            },
+        )
+        // Lista pequena passa inteira, ordenada pelo horario.
+        val poucos = selecionarAvisosParaAgendar(todos.take(3))
+        assertEquals(3, poucos.size)
+        assertEquals(poucos.sortedBy { it.quando }, poucos)
+    }
+
+    @Test
+    fun chaveAvisoDistingueDiaECurso() {
+        // Mesmo nome e mesmo WhatsApp, dias e cursos diferentes: as
+        // chaves nao podem colidir, senao um aviso valida pelo outro.
+        val d = Dados()
+        d.alunos.add(
+            Aluno("Ana", "", "91999999999", CURSO_BASICA, 5, "2027-01"),
+        )
+        d.alunos.add(
+            Aluno("Ana", "", "91999999999", CURSO_AVANCADA, 20, "2027-01"),
+        )
+        val avisos = avisosPara(d, LocalDateTime.of(2027, 1, 1, 0, 0))
+            .filter { it.mes == "2027-01" && it.momento == 1 }
+        assertEquals(2, avisos.size)
+        assertEquals(2, avisos.map { it.chave }.toSet().size)
+    }
+
+    @Test
     fun diaZeroViraDez() {
         assertEquals(10, diaSalvar("0"))
         assertEquals(10, diaSalvar(""))
