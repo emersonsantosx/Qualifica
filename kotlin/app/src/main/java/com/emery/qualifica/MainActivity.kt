@@ -77,6 +77,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.lightColorScheme
@@ -85,6 +86,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
@@ -120,6 +123,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -143,6 +147,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -161,6 +168,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.view.WindowCompat
 import java.io.File
 import java.time.Instant
 import java.time.LocalDate
@@ -207,6 +215,20 @@ fun Modifier.consumirToque(): Modifier = this.pointerInput(Unit) {
     awaitPointerEventScope {
         while (true) {
             awaitPointerEvent().changes.forEach { it.consume() }
+        }
+    }
+}
+
+// Bloqueio de verdade por cima das telas: consome na passada
+// inicial, antes dos botoes filhos e irmaos abaixo. O
+// consumirToque comum roda na passada principal, depois dos
+// filhos, e nao impedia o clique: a transicao de tela isolava so
+// semantica e foco, e o toque duplo em Voltar caia no botao +.
+fun Modifier.bloquearToque(): Modifier = this.pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) {
+            awaitPointerEvent(PointerEventPass.Initial).changes
+                .forEach { it.consume() }
         }
     }
 }
@@ -619,6 +641,34 @@ fun AppQualifica(
         tween(250),
         label = "bordaTopo",
     )
+    // Sobre o degrade marinho do Bem-vindo, icones escuros das
+    // barras somem: enquanto ele esta na tela, as barras viram
+    // claras (icones brancos) e voltam ao sair, sem corte seco no
+    // resto da interface clara.
+    val visaoAtual = LocalView.current
+    // So vira quando a expansao ja cobre as barras: no comeco o
+    // fundo ainda e o branco da primeira vez e icone branco
+    // sumiria do mesmo jeito.
+    var barrasClaras by remember { mutableStateOf(false) }
+    LaunchedEffect(bemVindo) {
+        if (bemVindo != null) {
+            delay(450)
+            barrasClaras = true
+        } else {
+            barrasClaras = false
+        }
+    }
+    SideEffect {
+        val janela = (ctx as? ComponentActivity)?.window
+        if (janela != null) {
+            val controle = WindowCompat.getInsetsController(
+                janela,
+                visaoAtual,
+            )
+            controle.isAppearanceLightStatusBars = !barrasClaras
+            controle.isAppearanceLightNavigationBars = !barrasClaras
+        }
+    }
     val foco = LocalFocusManager.current
     val densidade = LocalDensity.current
     val tecladoAberto by remember(densidade) {
@@ -1362,6 +1412,10 @@ fun AppQualifica(
         if (!jsonGravavel(texto) ||
             texto.toByteArray(Charsets.UTF_8).size > LIMITE_BACKUP_BYTES
         ) {
+            // Libera a trava: sem isto exportando ficava ligado
+            // para sempre e nenhuma exportacao ou importacao
+            // seguinte andava.
+            exportando = false
             mostrarAviso(AvisoCartao(
                 "Não foi possível exportar",
                 "Os dados atuais passam do tamanho de um backup " +
@@ -1615,6 +1669,7 @@ fun AppQualifica(
                                 scrollState = configScrollState,
                                 rascunho = rascunhoConfig,
                                 aoVoltar = { tela = Tela.INICIO },
+                                aoPodeSalvar = { podeEditar() },
                                 aoSalvar = {
                                     if (!podeEditar()) {
                                         false
@@ -1726,7 +1781,10 @@ fun AppQualifica(
                     // salvandoAluno cobre a chegada ao inicio: o
                     // segundo toque de um toque duplo em Salvar aluno
                     // ou Excluir nao cai no + e reabre o cadastro.
-                    if (!salvandoAluno && podeEditar() &&
+                    // transicaoTela cobre o toque duplo em Voltar.
+                    if (transicaoTela) {
+                        // Toque da transicao nao abre cadastro.
+                    } else if (!salvandoAluno && podeEditar() &&
                         d.alunos.size >= MAX_ALUNOS
                     ) {
                         mostrarAviso(AvisoCartao(
@@ -1742,6 +1800,17 @@ fun AppQualifica(
                         tela = Tela.FORM
                     }
                 }
+            }
+            // Transicao de tela bloqueia o toque de verdade por
+            // 350 ms, por cima das duas telas e do botao +: o
+            // segundo toque de um toque duplo em Voltar morre aqui
+            // em vez de cair no + da tela que entra. Gaveta, aviso
+            // e cartao de nome ficam acima e continuam tocaveis.
+            if (transicaoTela) {
+                Box(
+                    Modifier.fillMaxSize().bloquearToque()
+                        .clearAndSetSemantics { },
+                )
             }
             Box(
                 Modifier.fillMaxSize().isolarFundoModal(
@@ -1786,6 +1855,51 @@ fun AppQualifica(
                     }
                 },
             )
+            }
+            // Importando ou exportando com a gaveta fechada nao
+            // pode ficar sem sinal nenhum na tela: pilula discreta
+            // acima do botao +, sem bloquear o toque embaixo.
+            AnimatedVisibility(
+                visible = (importando || exportando) && !menuAberto,
+                enter = fadeIn(tween(220)) +
+                    slideInVertically(tween(220)) { it / 2 },
+                exit = fadeOut(tween(180)),
+                modifier = Modifier.align(Alignment.BottomCenter),
+            ) {
+                Row(
+                    Modifier
+                        .paddingTecladoENavegacao()
+                        .padding(bottom = 100.dp)
+                        .semantics(mergeDescendants = true) {
+                            liveRegion = LiveRegionMode.Polite
+                        }
+                        .shadow(
+                            12.dp, RoundedCornerShape(99.dp), clip = false,
+                            ambientColor = Marinho.copy(alpha = 0.25f),
+                            spotColor = Marinho.copy(alpha = 0.25f),
+                        )
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(Color.White)
+                        .border(1.dp, Borda, RoundedCornerShape(99.dp))
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        color = Azul,
+                        strokeWidth = 2.5.dp,
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    TextoQualifica(
+                        if (importando) {
+                            "Importando backup…"
+                        } else {
+                            "Exportando backup…"
+                        },
+                        14,
+                        FontWeight.SemiBold,
+                    )
+                }
             }
             Box(
                 Modifier.fillMaxSize().isolarFundoModal(
@@ -2521,6 +2635,12 @@ fun semAcento(texto: String): String =
     Normalizer.normalize(texto.lowercase(), Normalizer.Form.NFD)
         .replace(RegexSemAcento, "")
 
+// Busca sem acento e sem espacos repetidos: "maria  silva" com
+// espaco duplo (ou espaco no comeco e no fim) acha "Maria Silva"
+// em vez de mostrar vazio para um nome que existe.
+fun normalizarBusca(texto: String): String =
+    semAcento(texto).trim().replace(Regex("\\s+"), " ")
+
 // Dia digitado: vazio ou 0 vira 10, como o Number(...) || 10 antigo.
 fun diaSalvar(texto: String): Int {
     val dia = texto.toIntOrNull() ?: 10
@@ -2553,9 +2673,9 @@ fun TelaInicio(
     val resumo = remember(dados, versao, hoje) { resumoMes(dados, hoje) }
     // Espaco no comeco ou no fim (teclado sugere) nao pode zerar a
     // busca de um nome que existe.
-    val buscaLimpa = remember(busca) { semAcento(busca.trim()) }
+    val buscaLimpa = remember(busca) { normalizarBusca(busca) }
     val textosBusca = remember(dados, versao) {
-        dados.alunos.map { semAcento(it.nome + " " + it.resp + " " + it.curso) }
+        dados.alunos.map { normalizarBusca(it.nome + " " + it.resp + " " + it.curso) }
     }
     val lista = remember(dados, versao, hoje, filtro, buscaLimpa, textosBusca) {
         val ordem = mapOf(
@@ -2774,6 +2894,9 @@ fun TelaInicio(
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(
                         capitalization = KeyboardCapitalization.Words,
+                        // Nome nao e palavra de dicionario:
+                        // autocorrecao trocava a busca em silencio.
+                        autoCorrectEnabled = false,
                         imeAction = ImeAction.Done,
                     ),
                     // Done fecha o teclado, igual aos outros campos:
@@ -2810,7 +2933,8 @@ fun TelaInicio(
                     when {
                         busca.isNotBlank() ->
                             "Nenhum aluno encontrado para \"" +
-                                busca.trim() + "\"."
+                                busca.trim().replace(Regex("\\s+"), " ") +
+                                "\"."
                         filtro != "todos" ->
                             "Nenhum aluno neste filtro."
                         dados.alunos.isEmpty() ->
@@ -2957,6 +3081,10 @@ fun CartaoAluno(
     var entrou by remember(chaveSessao) {
         mutableStateOf(atrasoAnimacao < 0 || chaveSessao in jaEntrouNaSessao)
     }
+    // Botoes liberam so quando a subida termina: entrou vira
+    // verdadeiro no comeco da animacao, com o cartao ainda
+    // invisivel, e o toque caia em Recebi sem ver o cartao.
+    var liberado by remember(chaveSessao) { mutableStateOf(entrou) }
     val alfa = remember(chaveSessao) {
         Animatable(if (entrou) 1f else 0f)
     }
@@ -2964,6 +3092,9 @@ fun CartaoAluno(
         Animatable(if (entrou) 0f else 16f)
     }
     LaunchedEffect(chaveSessao) {
+        // Registra ao iniciar, igual a subirAoEntrar: rolar para
+        // longe no meio da cascata e voltar nao repete a subida.
+        jaEntrouNaSessao.add(chaveSessao)
         if (!entrou) {
             if (atrasoAnimacao > 0) delay(atrasoAnimacao.toLong())
             entrou = true
@@ -2971,7 +3102,7 @@ fun CartaoAluno(
             launch { alfa.animateTo(1f, tween(450, easing = curva)) }
             sobe.animateTo(0f, tween(450, easing = curva))
         }
-        jaEntrouNaSessao.add(chaveSessao)
+        liberado = true
     }
     Column(
         Modifier
@@ -3029,19 +3160,19 @@ fun CartaoAluno(
                     Color(0xFFF1F5F9),
                     Marinho,
                     Modifier.weight(1f).fillMaxHeight(),
-                    habilitado = entrou,
+                    habilitado = liberado,
                     descricao = "Editar " + aluno.nome,
                 ) { aoEditar() }
             } else if (status.tipo != TipoStatus.OK) {
                 BotaoWhats(
                     Modifier.weight(1.6f).fillMaxHeight(),
-                    habilitado = entrou,
+                    habilitado = liberado,
                     descricao = "Enviar no WhatsApp para " + aluno.nome,
                 ) { aoCobrar() }
                 BotaoQualifica(
                     "Recebi", Azul,
                     modifier = Modifier.weight(1f).fillMaxHeight(),
-                    habilitado = entrou,
+                    habilitado = liberado,
                     descricao = "Marcar mensalidade de " + aluno.nome +
                         " como recebida",
                 ) { aoRecebi() }
@@ -3051,7 +3182,7 @@ fun CartaoAluno(
                     Color(0xFFF1F5F9),
                     Marinho,
                     Modifier.weight(1f).fillMaxHeight(),
-                    habilitado = entrou,
+                    habilitado = liberado,
                     descricao = "Desfazer pagamento de " + aluno.nome,
                 ) { aoDesfazer() }
             }
@@ -3059,7 +3190,7 @@ fun CartaoAluno(
                 BotaoQualifica(
                     "Editar", Color(0xFFF1F5F9), Marinho,
                     Modifier.fillMaxHeight(),
-                    habilitado = entrou,
+                    habilitado = liberado,
                     descricao = "Editar " + aluno.nome,
                 ) { aoEditar() }
             }
@@ -3533,7 +3664,8 @@ fun TelaHistorico(
                     "Pagamentos de " + nomeMes(mes),
                     19,
                     FontWeight.ExtraBold,
-                    modifier = Modifier.padding(top = 22.dp, bottom = 18.dp),
+                    modifier = Modifier.padding(top = 22.dp, bottom = 18.dp)
+                        .semantics { heading() },
                     espacamento = -0.38f,
                 )
                 Row(
@@ -3543,7 +3675,20 @@ fun TelaHistorico(
                 ) {
                     BotaoSeta("‹", true, "Mês anterior") { desloc -= 1 }
                     Column(
-                        Modifier.weight(1f),
+                        Modifier.weight(1f)
+                            // Trocar de mes anuncia mes, contagem e
+                            // total no TalkBack, sem tirar o foco
+                            // da seta que foi tocada.
+                            .semantics(mergeDescendants = true) {
+                                liveRegion = LiveRegionMode.Polite
+                                contentDescription =
+                                    nomeMes(mes)
+                                        .replaceFirstChar { it.uppercase() } +
+                                        " de " + mes.year + ": " +
+                                        "${pagos.size} pagamento" +
+                                        "${if (pagos.size == 1) "" else "s"}, " +
+                                        fmtValor(total)
+                            },
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         TextoQualifica(
@@ -3673,6 +3818,7 @@ fun TelaConfig(
     scrollState: androidx.compose.foundation.ScrollState,
     rascunho: RascunhoConfig?,
     aoVoltar: () -> Unit,
+    aoPodeSalvar: () -> Boolean = { true },
     aoSalvar: () -> Boolean,
     aoAviso: (AvisoCartao) -> Unit,
 ) {
@@ -3681,7 +3827,12 @@ fun TelaConfig(
     // congelar os campos trocavam para os valores importados no
     // meio da saida da tela.
     val dadosCongelados = remember { dados }
-    val rascunhoEfetivo = rascunho ?: remember {
+    // Rascunho congelado na abertura, igual ao formulario: ler o
+    // parametro a cada recomposicao fazia os campos reverterem
+    // para os valores salvos quando importar zerava o rascunho
+    // durante a saida da tela.
+    val rascunhoCongelado = remember { rascunho }
+    val rascunhoEfetivo = rascunhoCongelado ?: remember {
         RascunhoConfig(
             valorBasica = formatarValorCampo(
                 dadosCongelados.valores[CURSO_BASICA] ?: 150.0,
@@ -3726,6 +3877,7 @@ fun TelaConfig(
             { valorBasica = it },
             KeyboardType.Decimal,
             maxCaracteres = 20,
+            proximoCampo = true,
         )
         Campo(
             "Informática Básica e Avançada (R$)",
@@ -3733,6 +3885,7 @@ fun TelaConfig(
             { valorAvancada = it },
             KeyboardType.Decimal,
             maxCaracteres = 20,
+            proximoCampo = true,
         )
         Campo(
             "Mensagem antes do vencimento", msgAntes,
@@ -3763,6 +3916,13 @@ fun TelaConfig(
             BotaoQualifica("Salvar", Azul, modifier = Modifier.weight(2f).fillMaxHeight()) {
                 val agoraSalvar = System.currentTimeMillis()
                 if (agoraSalvar - ultimoSalvarConfig < 600) {
+                    return@BotaoQualifica
+                }
+                // Checar antes de mutar: salvar durante a
+                // importacao alterava os dados em memoria mesmo
+                // com o aoSalvar recusando depois, e a mutacao
+                // entrava na proxima gravacao sem aviso.
+                if (!aoPodeSalvar()) {
                     return@BotaoQualifica
                 }
                 ultimoSalvarConfig = agoraSalvar
@@ -3853,6 +4013,10 @@ fun Gaveta(
     // translateX(105%) do antigo: com a AnimatedVisibility em tela
     // cheia, o deslocamento era a largura da tela e o painel
     // entrava atrasado e mais rapido que o desenho aprovado.
+    // Gaveta sempre da direita, como no antigo: em idioma RTL o
+    // CenterEnd virava esquerda e o deslize de +largura entrava
+    // pelo meio da tela. LTR forcado so no painel.
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
         // min(86vw, 320px) do antigo.
         val larguraGaveta = minOf(maxWidth * 0.86f, 320.dp)
@@ -3874,9 +4038,12 @@ fun Gaveta(
                     .background(Color.White)
                     .consumirToque()
                     .semantics { paneTitle = "Menu" }
-                    .verticalScroll(rolagemGaveta)
+                    // Insets fora da rolagem: dentro, o respiro
+                    // do topo rolava junto e o conteudo passava
+                    // por baixo da barra de status ao rolar.
                     .statusBarsPadding()
                     .navigationBarsPadding()
+                    .verticalScroll(rolagemGaveta)
                     .padding(horizontal = 20.dp, vertical = 24.dp),
             ) {
                 Row(
@@ -3941,6 +4108,7 @@ fun Gaveta(
                 )
             }
         }
+    }
     }
 }
 
@@ -4116,13 +4284,13 @@ fun CartaoAviso(
                         VerdeWhats,
                         modifier = Modifier.weight(1f).fillMaxHeight()
                             .focusRequester(focoPrimario),
-                    ) { if (visivel) aoCompartilhar() }
+                    ) { if (visivel && !carencia) aoCompartilhar() }
                     BotaoQualifica(
                         "Fechar",
                         Color(0xFFF1F5F9),
                         Marinho,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
-                    ) { if (visivel) aoFechar() }
+                    ) { if (visivel && !carencia) aoFechar() }
                 } else if (aviso.acao != null) {
                     BotaoQualifica(
                         aviso.acao,
@@ -4157,7 +4325,7 @@ fun CartaoAviso(
                         Azul,
                         modifier = Modifier.weight(1f).fillMaxHeight()
                             .focusRequester(focoPrimario),
-                    ) { if (visivel) aoFechar() }
+                    ) { if (visivel && !carencia) aoFechar() }
                 }
             }
         }
@@ -4182,6 +4350,9 @@ fun CartaoEditarNome(
         )
     }
     val foco = remember(chaveAbertura) { FocusRequester() }
+    // Salvar com nome vazio nao pode ser toque morto: erro inline
+    // com anuncio, some ao digitar.
+    var erroNome by remember(chaveAbertura) { mutableStateOf(false) }
     val focoLocalNome = LocalFocusManager.current
     var entrou by remember(chaveAbertura) { mutableStateOf(false) }
     LaunchedEffect(chaveAbertura, visivel) {
@@ -4244,6 +4415,7 @@ fun CartaoEditarNome(
                     value = nome,
                     onValueChange = {
                         if (visivel) {
+                            erroNome = false
                             // Teto igual ao dos outros campos, com a
                             // selecao presa ao texto que ficou.
                             nome = if (it.text.length <= MAX_NOME) {
@@ -4265,13 +4437,17 @@ fun CartaoEditarNome(
                         TextoQualifica("Seu nome", 16, cor = CinzaTexto)
                     },
                     singleLine = true,
+                    isError = erroNome,
                     keyboardOptions = KeyboardOptions(
                         capitalization = KeyboardCapitalization.Words,
+                        autoCorrectEnabled = false,
                         imeAction = ImeAction.Done,
                     ),
                     keyboardActions = KeyboardActions(
                         onDone = {
-                            if (visivel && nome.text.trim().isNotEmpty()) {
+                            if (visivel && nome.text.trim().isEmpty()) {
+                                erroNome = true
+                            } else if (visivel) {
                                 aoSalvar(nome.text.trim())
                             }
                         },
@@ -4289,8 +4465,25 @@ fun CartaoEditarNome(
                         focusedContainerColor = Color.White,
                         unfocusedContainerColor = Color.White,
                         cursorColor = Azul,
+                        errorBorderColor = Color(0xFFB91C1C),
+                        errorCursorColor = Color(0xFFB91C1C),
                     ),
                 )
+                AnimatedVisibility(
+                    visible = erroNome,
+                    enter = fadeIn(tween(180)),
+                    exit = fadeOut(tween(180)),
+                ) {
+                    TextoQualifica(
+                        "Digite seu nome para salvar.",
+                        13,
+                        FontWeight.SemiBold,
+                        Color(0xFFB91C1C),
+                        Modifier.padding(top = 8.dp).semantics {
+                            liveRegion = LiveRegionMode.Polite
+                        },
+                    )
+                }
             }
             Row(
                 Modifier.padding(top = 16.dp).height(IntrinsicSize.Min),
@@ -4309,7 +4502,10 @@ fun CartaoEditarNome(
                     "Salvar", Azul,
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                 ) {
-                    if (visivel && nome.text.trim().isNotEmpty()) {
+                    if (visivel && nome.text.trim().isEmpty()) {
+                        erroNome = true
+                        runCatching { foco.requestFocus() }
+                    } else if (visivel) {
                         focoLocalNome.clearFocus()
                         aoSalvar(nome.text.trim())
                     }
@@ -4398,6 +4594,7 @@ fun PrimeiraVez(
             singleLine = true,
             keyboardOptions = KeyboardOptions(
                 capitalization = KeyboardCapitalization.Words,
+                autoCorrectEnabled = false,
                 imeAction = ImeAction.Done,
             ),
             keyboardActions = KeyboardActions(
