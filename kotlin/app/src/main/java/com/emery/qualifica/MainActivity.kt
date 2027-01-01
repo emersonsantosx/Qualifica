@@ -38,12 +38,12 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -78,6 +78,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -101,7 +102,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusGroup
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.IntSize
@@ -125,11 +129,13 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -153,6 +159,7 @@ import androidx.core.content.FileProvider
 import java.io.File
 import java.time.Instant
 import java.time.LocalDate
+import java.time.OffsetDateTime
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.text.Normalizer
@@ -201,7 +208,12 @@ fun Modifier.consumirToque(): Modifier = this.pointerInput(Unit) {
 
 // Pressao igual ao button:active do antigo: encolhe para 0,98 em
 // 120 ms, sem ripple. Vai antes de clip/background na cadeia para
-// encolher o botao inteiro, nao so o conteudo.
+// encolher o botao inteiro, nao so o conteudo. O clickable ja e
+// acionavel por teclado (Enter, Espaco e centro do D-pad) e ja e
+// focavel; focusable() extra criaria uma segunda parada de foco.
+// O foco de teclado ganha anel azul desenhado por cima do fundo,
+// porque o fundo do chamador vem depois na cadeia e cobriria uma
+// borda comum.
 @Composable
 fun Modifier.pressionavel(
     habilitado: Boolean = true,
@@ -210,6 +222,7 @@ fun Modifier.pressionavel(
 ): Modifier {
     val interacao = remember { MutableInteractionSource() }
     val pressionado by interacao.collectIsPressedAsState()
+    val focado by interacao.collectIsFocusedAsState()
     val escala by animateFloatAsState(
         if (pressionado && habilitado) escalaPressionado else 1f,
         tween(120),
@@ -223,17 +236,58 @@ fun Modifier.pressionavel(
             enabled = habilitado,
             role = Role.Button,
         ) { aoClicar() }
-        .focusable(habilitado)
+        .drawWithContent {
+            drawContent()
+            if (focado && habilitado) {
+                val larguraAnel = 2.dp.toPx()
+                drawRoundRect(
+                    color = Azul,
+                    topLeft = Offset(larguraAnel / 2, larguraAnel / 2),
+                    size = androidx.compose.ui.geometry.Size(
+                        size.width - larguraAnel,
+                        size.height - larguraAnel,
+                    ),
+                    cornerRadius = CornerRadius(13.dp.toPx(), 13.dp.toPx()),
+                    style = Stroke(width = larguraAnel),
+                )
+            }
+        }
 }
+
+// Camada modal aberta isola o fundo: TalkBack nao le nem alcanca o
+// que esta atras (clearAndSetSemantics) e o foco de teclado nao
+// entra no fundo (focusGroup com canFocus desligado vale para o
+// grupo inteiro). Sem modal, nenhum dos dois entra na cadeia.
+fun Modifier.isolarFundoModal(ativo: Boolean): Modifier =
+    if (ativo) {
+        this.clearAndSetSemantics { }
+            .focusGroup()
+            .focusProperties { canFocus = false }
+    } else {
+        this
+    }
+
+// Quem ja entrou nesta sessao nao repete a animacao ao rolar de
+// volta ou ao voltar de outra tela: o item sai da composicao na
+// rolagem e o remember sozinho esqueceria. Chave por elemento
+// (hero, estatistica, aluno, selo); processo novo anima de novo.
+private val jaEntrouNaSessao = mutableSetOf<String>()
 
 // Subida com fade do antigo (@keyframes subir): 16 dp, cubic-bezier
 // (.2,.8,.3,1). Hero e estatisticas 500 ms em cascata, cartoes 450.
 @Composable
-fun Modifier.subirAoEntrar(atrasoMs: Int = 0, duracaoMs: Int = 500): Modifier {
-    var entrou by remember { mutableStateOf(false) }
+fun Modifier.subirAoEntrar(
+    atrasoMs: Int = 0,
+    duracaoMs: Int = 500,
+    chave: String? = null,
+): Modifier {
+    var entrou by remember {
+        mutableStateOf(chave != null && chave in jaEntrouNaSessao)
+    }
     LaunchedEffect(Unit) {
-        if (atrasoMs > 0) delay(atrasoMs.toLong())
+        if (!entrou && atrasoMs > 0) delay(atrasoMs.toLong())
         entrou = true
+        if (chave != null) jaEntrouNaSessao.add(chave)
     }
     val curva = CubicBezierEasing(0.2f, 0.8f, 0.3f, 1f)
     val alfa by animateFloatAsState(
@@ -280,7 +334,21 @@ class MainActivity : ComponentActivity() {
         criarCanalAvisos(this)
         pedidoInicio = intent?.getBooleanExtra("abrirInicio", false) == true
         setContent {
-            MaterialTheme {
+            // Esquema claro na identidade: menus e campos do Material
+            // herdam o azul do Qualifica, nao o roxo padrao.
+            MaterialTheme(
+                colorScheme = lightColorScheme(
+                    primary = Azul,
+                    onPrimary = Color.White,
+                    secondary = VerdeAzulado,
+                    onSecondary = Color.White,
+                    background = Fundo,
+                    onBackground = Marinho,
+                    surface = Color.White,
+                    onSurface = Marinho,
+                    error = Color(0xFFB91C1C),
+                ),
+            ) {
                 AppQualifica(
                     pedidoInicio = pedidoInicio,
                     aoConsumirPedidoInicio = { pedidoInicio = false },
@@ -337,6 +405,38 @@ class RascunhoConfig(
     var msgDepois by mutableStateOf(msgDepois)
 }
 
+// Migracao pendente guardada em chave propria do mesmo arquivo
+// "migracao" que o Store usa para "concluida"/"recuperacaoHttps":
+// quem le so aquelas chaves nao e afetado, e "pendente" nao colide
+// com nenhuma existente.
+private fun prefsMigracao(ctx: android.content.Context) =
+    ctx.getSharedPreferences("migracao", android.content.Context.MODE_PRIVATE)
+
+// Leitura antiga falhou ou estourou o tempo: fica pendente entre
+// aberturas. Usar o app (definir nome, gravar arquivo vazio) nao
+// encerra a pendencia; so leitura antiga confirmada, adocao dos
+// alunos antigos ou importacao de backup encerram.
+fun migracaoPendente(ctx: android.content.Context): Boolean =
+    prefsMigracao(ctx).getBoolean("pendente", false)
+
+fun marcarMigracaoPendente(ctx: android.content.Context, pendente: Boolean) {
+    prefsMigracao(ctx).edit().putBoolean("pendente", pendente).commit()
+}
+
+// Recuperacao uma vez de quem ja gravou vazio usa a API do Store:
+// deveTentarRecuperacaoHttps()/marcarRecuperacaoHttpsFeita(), e a
+// leitura e o migrarDoCordova, que ja tenta https://localhost/ e
+// file:// e so confirma vazio com as duas origens vazias.
+
+// Instante gravado pode vir com fuso (OffsetDateTime) ou em UTC
+// (Instant): ordenacao e exibicao passam pelo instante de verdade,
+// nao pela comparacao do texto.
+fun parseInstante(texto: String?): Instant? {
+    if (texto.isNullOrBlank()) return null
+    return runCatching { Instant.parse(texto) }.getOrNull()
+        ?: runCatching { OffsetDateTime.parse(texto).toInstant() }.getOrNull()
+}
+
 @Composable
 fun AppQualifica(
     pedidoInicio: Boolean = false,
@@ -347,6 +447,9 @@ fun AppQualifica(
     var dados by remember { mutableStateOf<Dados?>(null) }
     var tela by remember { mutableStateOf(Tela.INICIO) }
     var aviso by remember { mutableStateOf<AvisoCartao?>(null) }
+    var avisoId by remember { mutableIntStateOf(0) }
+    var avisoEmSaida by remember { mutableStateOf(false) }
+    var nomeAberturaId by remember { mutableIntStateOf(0) }
     var menuAberto by remember { mutableStateOf(false) }
     var editandoNome by remember { mutableStateOf(false) }
     var primeiraVez by remember { mutableStateOf(false) }
@@ -379,6 +482,8 @@ fun AppQualifica(
     val formScrollState = rememberScrollState()
     val configScrollState = rememberScrollState()
     val historicoState = rememberLazyListState()
+    val chipsInicioState = rememberScrollState()
+    var ultimaAcaoAluno by remember { mutableStateOf(0L) }
     var alturaTopoPx by remember { mutableIntStateOf(0) }
     val alturaTopo = with(LocalDensity.current) { alturaTopoPx.toDp() }
     // Camada que grava a tela para o cabecalho redesenhar o trecho
@@ -421,9 +526,66 @@ fun AppQualifica(
         derivedStateOf { WindowInsets.ime.getBottom(densidade) > 0 }
     }
 
-    fun gravar(imediato: Boolean = false) {
-        dados?.let { gravarDados(ctx, it, imediato) }
+    // Aviso novo substitui o anterior chamando o aoDescartar dele
+    // (recusa de permissao, por exemplo, nao se perde na troca).
+    fun mostrarAviso(novo: AvisoCartao) {
+        val anterior = aviso
+        if (anterior != null && anterior !== novo) {
+            anterior.aoDescartar?.invoke()
+        }
+        avisoId++
+        aviso = novo
+    }
+
+    fun abrirEditarNome() {
+        nomeAberturaId++
+        editandoNome = true
+    }
+
+    // Gravar nunca derruba o app: falha vira cartao e o retorno
+    // falso impede o chamador de anunciar sucesso por cima.
+    // Gravar com migracao pendente nao a encerra: o arquivo criado
+    // na sessao nao prova que a leitura antiga foi feita.
+    fun gravar(imediato: Boolean = false): Boolean {
+        val d = dados ?: return false
+        val sucesso = try {
+            gravarDados(ctx, d, imediato)
+            true
+        } catch (e: Exception) {
+            mostrarAviso(
+                AvisoCartao(
+                    "Não foi possível salvar",
+                    "Não foi possível gravar neste celular. " +
+                        "Confira o espaço livre e tente de novo.",
+                ),
+            )
+            false
+        }
         versao++
+        return sucesso
+    }
+
+    // Trava curta contra toque duplo e contra o segundo toque cair
+    // em outro cartao depois que a lista reordena (Recebi, Desfazer
+    // e WhatsApp compartilham a mesma janela).
+    fun travaAcaoAluno(): Boolean {
+        val agora = System.currentTimeMillis()
+        if (agora - ultimaAcaoAluno < 700) return false
+        ultimaAcaoAluno = agora
+        return true
+    }
+
+    // Editar durante a importacao seria sobrescrito quando ela
+    // termina: bloqueia com aviso em vez de perder a edicao.
+    fun podeEditar(): Boolean {
+        if (!importando) return true
+        mostrarAviso(
+            AvisoCartao(
+                "Importação em andamento",
+                "Aguarde o backup terminar de importar para editar.",
+            ),
+        )
+        return false
     }
 
     // Rascunhos nascem no toque que abre a tela, nao como efeito
@@ -460,23 +622,132 @@ fun AppQualifica(
         aviso = null
     }
 
+    // Adota os alunos antigos so se os atuais continuam sem alunos
+    // na hora da resposta; nome atual fica se o antigo nao tem nome.
+    // Retorna false sem sobrescrever nada se ja ha alunos atuais.
+    fun adotarAntigos(antigos: Dados, descartados: Int): Boolean {
+        val atuais = dados
+        if (atuais != null && atuais.alunos.isNotEmpty()) {
+            mostrarAviso(
+                AvisoCartao(
+                    "Alunos antigos encontrados",
+                    "Havia alunos salvos da versão antiga, mas este " +
+                        "aplicativo já tem alunos cadastrados, então " +
+                        "nada foi sobrescrito. Se precisar deles, " +
+                        "importe um backup pelo menu.",
+                ),
+            )
+            return false
+        }
+        if (antigos.nomeUsuario.isNullOrEmpty()) {
+            antigos.nomeUsuario = atuais?.nomeUsuario
+        }
+        dados = antigos
+        val gravou = try {
+            gravarDados(ctx, antigos, imediato = true)
+            true
+        } catch (e: Exception) {
+            false
+        }
+        if (gravou) {
+            marcarMigracaoConcluida(ctx)
+            marcarMigracaoPendente(ctx, false)
+            marcarRecuperacaoHttpsFeita(ctx)
+        } else {
+            marcarMigracaoPendente(ctx, true)
+        }
+        versao++
+        agendarAvisos(ctx, antigos)
+        mostrarAviso(
+            AvisoCartao(
+                "Alunos recuperados",
+                if (descartados > 0) {
+                    "Os alunos da versão antiga voltaram para o " +
+                        "aplicativo. $descartados cadastro(s) antigo(s) " +
+                        "incompleto(s) ficaram de fora; confira a lista."
+                } else {
+                    "Os alunos da versão antiga voltaram para o aplicativo."
+                },
+            ),
+        )
+        return true
+    }
+
+    // Tentativa de recuperacao sem segurar a abertura: roda por
+    // tras com o app ja aberto nos dados atuais. O migrarDoCordova
+    // le https://localhost/ e file:// e so confirma vazio com as
+    // duas origens vazias. Confirmado encerra pendencia e a
+    // recuperacao unica; falha mantem as duas para a proxima
+    // abertura e avisa uma vez.
+    fun tentarRecuperarAntigos(avisarFalha: Boolean) {
+        migrarDoCordova(ctx) { migrado, confirmado, descartados ->
+            when {
+                migrado != null && migrado.alunos.isNotEmpty() -> {
+                    adotarAntigos(migrado, descartados)
+                    marcarRecuperacaoHttpsFeita(ctx)
+                }
+                confirmado -> {
+                    marcarMigracaoPendente(ctx, false)
+                    marcarMigracaoConcluida(ctx)
+                    marcarRecuperacaoHttpsFeita(ctx)
+                }
+                else -> {
+                    marcarMigracaoPendente(ctx, true)
+                    if (avisarFalha) {
+                        mostrarAviso(
+                            AvisoCartao(
+                                "Recuperação pendente",
+                                "Ainda não foi possível ler os alunos " +
+                                    "da versão antiga. O aplicativo " +
+                                    "tenta de novo na próxima abertura; " +
+                                    "se você tem um backup, importe " +
+                                    "pelo menu.",
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     // Carga inicial: arquivo proprio, senao migracao do Cordova, senao novo.
+    // Arquivo existente so encerra a migracao se nao ha pendencia nem
+    // recuperacao por fazer: arquivo vazio criado numa sessao em que
+    // a leitura antiga falhou nao vira perda definitiva. Com alunos
+    // atuais, nada antigo sobrescreve e a pendencia se encerra.
     LaunchedEffect(Unit) {
         val salvo = carregarDados(ctx)
         if (salvo != null) {
-            marcarMigracaoConcluida(ctx)
             dados = salvo
             agendarAvisos(ctx, salvo)
-        } else if (migracaoConcluida(ctx)) {
+            when {
+                salvo.alunos.isNotEmpty() -> {
+                    marcarMigracaoConcluida(ctx)
+                    marcarMigracaoPendente(ctx, false)
+                    marcarRecuperacaoHttpsFeita(ctx)
+                }
+                migracaoPendente(ctx) || deveTentarRecuperacaoHttps(ctx) ||
+                    !migracaoConcluida(ctx) -> {
+                    // Ja gravou vazio: tenta recuperar por tras, sem
+                    // segurar a abertura alem do tempo limite de cada
+                    // leitura. Falha mantem pendente e avisa.
+                    tentarRecuperarAntigos(avisarFalha = true)
+                }
+                else -> Unit
+            }
+        } else if (migracaoConcluida(ctx) && !migracaoPendente(ctx)) {
             // Ja migrou um dia e o arquivo atual sumiu ou corrompeu:
             // comeca vazio sem ressuscitar os dados antigos do Cordova.
             // A copia corrompida, se houve, fica guardada no aparelho.
             dados = Dados()
-            aviso = AvisoCartao(
+            mostrarAviso(AvisoCartao(
                 "Dados não encontrados",
                 "Não foi possível ler os dados salvos neste celular. " +
                     "Se você tem um backup, importe pelo menu para recuperar os alunos.",
-            )
+            ))
+            if (deveTentarRecuperacaoHttps(ctx)) {
+                tentarRecuperarAntigos(avisarFalha = false)
+            }
         } else {
             migrarDoCordova(ctx) { migrado, confirmado, descartados ->
                 // Se o tempo da abertura esgotou e a sessao ja comecou
@@ -486,22 +757,46 @@ fun AppQualifica(
                 val d = migrado ?: Dados()
                 dados = d
                 // Se a leitura antiga falhou, nao grava vazio por cima
-                // nem encerra a migracao: a proxima abertura tenta de novo.
+                // nem encerra a migracao: fica pendente, avisa, e a
+                // proxima abertura tenta de novo mesmo que esta sessao
+                // grave um arquivo vazio ao usar o app.
+                if (!confirmado) {
+                    marcarMigracaoPendente(ctx, true)
+                    mostrarAviso(
+                        AvisoCartao(
+                            "Recuperação pendente",
+                            "Ainda não foi possível ler os alunos da " +
+                                "versão antiga. O aplicativo tenta de " +
+                                "novo na próxima abertura; se você tem " +
+                                "um backup, importe pelo menu.",
+                        ),
+                    )
+                }
                 if (confirmado) {
-                    runCatching { gravarDados(ctx, d) }
-                        .onSuccess { marcarMigracaoConcluida(ctx) }
+                    // Confirmado ja cobre as duas origens: vazio so
+                    // confirma com https://localhost/ e file://
+                    // vazias, entao pode encerrar migracao e a
+                    // recuperacao unica de uma vez.
+                    marcarMigracaoPendente(ctx, false)
+                    val gravou = runCatching { gravarDados(ctx, d) }.isSuccess
+                    if (gravou) {
+                        marcarMigracaoConcluida(ctx)
+                        marcarRecuperacaoHttpsFeita(ctx)
+                    } else {
+                        marcarMigracaoPendente(ctx, true)
+                    }
                     if (descartados > 0) {
                         val quantos = if (descartados == 1) {
                             "1 cadastro antigo incompleto"
                         } else {
                             "$descartados cadastros antigos incompletos"
                         }
-                        aviso = AvisoCartao(
+                        mostrarAviso(AvisoCartao(
                             "Alguns cadastros ficaram de fora",
                             "Não foi possível trazer $quantos. " +
                                 "Os demais alunos já estão no aplicativo. " +
                                 "Confira a lista e cadastre de novo quem faltar.",
-                        )
+                        ))
                     }
                 }
             }
@@ -521,12 +816,15 @@ fun AppQualifica(
         delay(8000)
         if (dados == null) {
             tempoEsgotadoAbertura = true
+            // Tempo esgotado nao encerra a migracao: pendente para a
+            // proxima abertura, mesmo usando o app nesta sessao.
+            marcarMigracaoPendente(ctx, true)
             dados = Dados()
-            aviso = AvisoCartao(
+            mostrarAviso(AvisoCartao(
                 "Dados não encontrados",
                 "Não foi possível ler os dados salvos neste celular. " +
                     "Se você tem um backup, importe pelo menu para recuperar os alunos.",
-            )
+            ))
         }
     }
     LaunchedEffect(dados, aberturaPronta) {
@@ -569,8 +867,25 @@ fun AppQualifica(
     LaunchedEffect(aviso) {
         val a = aviso ?: return@LaunchedEffect
         if (a.segundos > 0) {
+            // Com TalkBack explorando por toque, aviso nao some
+            // sozinho antes de ser lido: fica ate fechar na mao.
+            val acessibilidade = ctx.getSystemService(
+                android.content.Context.ACCESSIBILITY_SERVICE,
+            ) as? android.view.accessibility.AccessibilityManager
+            if (acessibilidade?.isTouchExplorationEnabled == true) {
+                return@LaunchedEffect
+            }
             delay(a.segundos * 1000L)
             if (aviso === a) aviso = null
+        }
+    }
+    // Saida do aviso em andamento: voltar nesse intervalo e
+    // consumido aqui, nao fecha a gaveta atras do cartao.
+    LaunchedEffect(aviso) {
+        if (aviso == null && avisoId > 0) {
+            avisoEmSaida = true
+            delay(300)
+            avisoEmSaida = false
         }
     }
 
@@ -644,7 +959,7 @@ fun AppQualifica(
                     atividade,
                     Manifest.permission.POST_NOTIFICATIONS,
                 )
-            aviso = AvisoCartao(
+            mostrarAviso(AvisoCartao(
                 "Avisos de vencimento",
                 if (definitiva) {
                     "Para avisar 3 dias antes, no dia e 1 dia depois do " +
@@ -666,7 +981,7 @@ fun AppQualifica(
                     }
                 },
                 aoDescartar = { marcarPermissaoRecusada(ctx, "notificacao") },
-            )
+            ))
             return@LaunchedEffect
         }
         // Alarme exato (Android 12+): sem ele o aviso das 6h pode atrasar.
@@ -677,7 +992,7 @@ fun AppQualifica(
             !permissaoRecusada(ctx, "alarmeExato")
         ) {
             jaMostrouExato = true
-            aviso = AvisoCartao(
+            mostrarAviso(AvisoCartao(
                 "Avisos na hora certa",
                 "Para os avisos de vencimento chegarem às 6h em ponto, " +
                     "permita alarmes e lembretes do Qualifica na tela " +
@@ -688,14 +1003,23 @@ fun AppQualifica(
                     abrirConfigAlarmeExato(ctx)
                 },
                 aoDescartar = { marcarPermissaoRecusada(ctx, "alarmeExato") },
-            )
+            ))
         }
     }
 
     val importar = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        if (uri == null || importando) return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
+        if (importando || exportando) {
+            mostrarAviso(
+                AvisoCartao(
+                    "Aguarde",
+                    "Ja ha uma importacao ou exportacao em andamento.",
+                ),
+            )
+            return@rememberLauncherForActivityResult
+        }
         importando = true
         // Leitura, interpretacao e gravacao fora da thread principal.
         escopo.launch {
@@ -710,10 +1034,10 @@ fun AppQualifica(
                     texto?.let { dadosDeJson(it) }
                 }
                 if (novo == null) {
-                    aviso = AvisoCartao(
+                    mostrarAviso(AvisoCartao(
                         "Arquivo não reconhecido",
                         "Esse arquivo não é um backup do Qualifica. Nada foi alterado.",
-                    )
+                    ))
                     return@launch
                 }
                 try {
@@ -723,12 +1047,14 @@ fun AppQualifica(
                         guardarCopiaAntesImportar(ctx)
                         gravarDados(ctx, novo, imediato = true)
                         marcarMigracaoConcluida(ctx)
+                        marcarMigracaoPendente(ctx, false)
+                        marcarRecuperacaoHttpsFeita(ctx)
                     }
                 } catch (e: Exception) {
-                    aviso = AvisoCartao(
+                    mostrarAviso(AvisoCartao(
                         "Não foi possível importar",
                         "Não foi possível gravar o backup neste celular. Nada foi alterado.",
-                    )
+                    ))
                     return@launch
                 }
                 dados = novo
@@ -737,7 +1063,7 @@ fun AppQualifica(
                 tela = Tela.INICIO
                 editando = -1
                 versao++
-                aviso = if (novo.nomeUsuario.isNullOrEmpty()) {
+                mostrarAviso(if (novo.nomeUsuario.isNullOrEmpty()) {
                     // Backup sem nome: caminho direto para definir,
                     // sem precisar adivinhar o toque no topo.
                     AvisoCartao(
@@ -745,14 +1071,14 @@ fun AppQualifica(
                         "Os alunos e configurações do arquivo já estão no aplicativo. " +
                             "Falta só dizer como você se chama.",
                         acao = "Definir nome",
-                        aoConfirmar = { editandoNome = true },
+                        aoConfirmar = { abrirEditarNome() },
                     )
                 } else {
                     AvisoCartao(
                         "Backup importado",
                         "Os alunos e configurações do arquivo já estão no aplicativo.",
                     )
-                }
+                })
             } finally {
                 importando = false
             }
@@ -768,16 +1094,24 @@ fun AppQualifica(
         if (ok) {
             exportacaoPendente = true
         } else {
-            aviso = AvisoCartao(
+            mostrarAviso(AvisoCartao(
                 "Não foi possível exportar",
                 "Sem a permissão de armazenamento o backup não pode ser " +
                     "salvo nos Downloads neste celular.",
-            )
+            ))
         }
     }
 
     fun exportarBackup() {
-        if (exportando) return
+        if (exportando || importando) {
+            mostrarAviso(
+                AvisoCartao(
+                    "Aguarde",
+                    "Já há uma importação ou exportação em andamento.",
+                ),
+            )
+            return
+        }
         if (Build.VERSION.SDK_INT in 26..28 &&
             ContextCompat.checkSelfPermission(
                 ctx,
@@ -787,28 +1121,39 @@ fun AppQualifica(
             pedirEscrita.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
             return
         }
-        val d = dados ?: return
+        val d = dados
+        if (d == null) {
+            mostrarAviso(
+                AvisoCartao(
+                    "Não foi possível exportar",
+                    "Os dados ainda não terminaram de carregar.",
+                ),
+            )
+            return
+        }
         exportando = true
-        // Serializar e gravar nos Downloads fora da thread principal.
+        // Retrato serializado na hora: editar durante a gravacao nao
+        // mistura a lista no meio da exportacao. So gravar o arquivo
+        // vai para fora da thread principal.
+        val texto = dadosParaJson(d)
         escopo.launch {
             try {
-                val (texto, uri) = withContext(Dispatchers.IO) {
-                    val json = dadosParaJson(d)
-                    json to salvarNosDownloads(ctx, json)
+                val uri = withContext(Dispatchers.IO) {
+                    salvarNosDownloads(ctx, texto)
                 }
                 ultimoBackup = texto
                 ultimoBackupUri = uri
-                aviso = AvisoCartao(
+                mostrarAviso(AvisoCartao(
                     "Backup exportado",
                     "O arquivo qualifica-backup.json foi salvo nos Downloads do celular.",
                     compartilhar = true,
                     segundos = 3,
-                )
+                ))
             } catch (e: Exception) {
-                aviso = AvisoCartao(
+                mostrarAviso(AvisoCartao(
                     "Não foi possível exportar",
                     "Tente de novo. Se continuar assim, avise o Emerson.",
-                )
+                ))
             } finally {
                 exportando = false
             }
@@ -836,10 +1181,10 @@ fun AppQualifica(
         try {
             ctx.startActivity(Intent.createChooser(intent, "Compartilhar backup"))
         } catch (e: Exception) {
-            aviso = AvisoCartao(
+            mostrarAviso(AvisoCartao(
                 "Não foi possível compartilhar",
                 "O backup continua salvo nos Downloads do celular.",
-            )
+            ))
         }
     }
 
@@ -852,6 +1197,7 @@ fun AppQualifica(
         ultimoVoltar = agora
         when {
             aviso != null -> descartarAviso()
+            avisoEmSaida -> Unit
             editandoNome -> editandoNome = false
             menuAberto -> menuAberto = false
             primeiraVez || bemVindo != null || abertura -> Unit
@@ -861,11 +1207,15 @@ fun AppQualifica(
         }
     }
 
+    val fundoIsolado = aviso != null || avisoEmSaida || editandoNome ||
+        menuAberto || primeiraVez || bemVindo != null || abertura
     Box(Modifier.fillMaxSize().background(Fundo)) {
         val d = dados
         if (d != null) {
             if (versao >= 0) { // recompoe sem resetar busca, filtro e rolagem
-                Box(Modifier.fillMaxSize()) {
+                Box(
+                    Modifier.fillMaxSize().isolarFundoModal(fundoIsolado),
+                ) {
                     AnimatedContent(
                         modifier = Modifier.fillMaxSize().then(
                             if (Build.VERSION.SDK_INT >= 31) {
@@ -903,32 +1253,39 @@ fun AppQualifica(
                                 filtro = filtroInicio,
                                 aoFiltrar = { filtroInicio = it },
                                 listaState = listaInicioState,
+                                chipsState = chipsInicioState,
                                 aoHistorico = { tela = Tela.HISTORICO },
                                 aoCobrar = { a ->
-                                    if (!abrirWhats(ctx, d, a)) {
-                                        aviso = AvisoCartao(
+                                    if (travaAcaoAluno() && !abrirWhats(ctx, d, a)) {
+                                        mostrarAviso(AvisoCartao(
                                             "WhatsApp não encontrado",
                                             "Não foi possível abrir o WhatsApp neste celular.",
-                                        )
+                                        ))
                                     }
                                 },
                                 aoRecebi = { a ->
                                     // Quem ainda nao comecou nao recebe:
                                     // o cartao nem mostra o botao.
-                                    if (!naoComecou(a)) {
+                                    if (travaAcaoAluno() && podeEditar() &&
+                                        !naoComecou(a)
+                                    ) {
                                         a.pagos[chaveMes(LocalDate.now())] =
                                             Instant.now().toString()
                                         gravar(imediato = true)
                                     }
                                 },
                                 aoDesfazer = { a ->
-                                    a.pagos.remove(chaveMes(LocalDate.now()))
-                                    gravar(imediato = true)
+                                    if (travaAcaoAluno() && podeEditar()) {
+                                        a.pagos.remove(chaveMes(LocalDate.now()))
+                                        gravar(imediato = true)
+                                    }
                                 },
                                 aoEditar = { i ->
-                                    prepararRascunhoAluno(i)
-                                    editando = i
-                                    tela = Tela.FORM
+                                    if (podeEditar()) {
+                                        prepararRascunhoAluno(i)
+                                        editando = i
+                                        tela = Tela.FORM
+                                    }
                                 },
                             )
                             Tela.FORM -> TelaForm(
@@ -940,11 +1297,11 @@ fun AppQualifica(
                                     ?.takeIf { it.editando == editando },
                                 aoVoltar = { tela = Tela.INICIO },
                                 aoSalvar = { aluno ->
-                                    if (!salvandoAluno) {
+                                    if (!salvandoAluno && podeEditar()) {
                                         salvandoAluno = true
-                                        if (editando >= 0) {
+                                        if (editando in d.alunos.indices) {
                                             d.alunos[editando] = aluno
-                                        } else {
+                                        } else if (editando < 0) {
                                             d.alunos.add(aluno)
                                         }
                                         rascunhoAluno = null
@@ -953,14 +1310,19 @@ fun AppQualifica(
                                     }
                                 },
                                 aoExcluir = {
-                                    val nome = d.alunos[editando].nome
-                                    aviso = AvisoCartao(
+                                    val nome = d.alunos.getOrNull(editando)?.nome
+                                    if (!salvandoAluno && podeEditar() &&
+                                        nome != null
+                                    ) {
+                                        mostrarAviso(AvisoCartao(
                                         "Excluir aluno?",
                                         "O cadastro de $nome e o histórico de " +
                                             "pagamentos serão apagados.",
                                         acao = "Excluir",
                                         aoConfirmar = {
-                                            if (!salvandoAluno && editando >= 0) {
+                                            if (!salvandoAluno && podeEditar() &&
+                                                editando in d.alunos.indices
+                                            ) {
                                                 salvandoAluno = true
                                                 d.alunos.removeAt(editando)
                                                 rascunhoAluno = null
@@ -969,9 +1331,10 @@ fun AppQualifica(
                                                 tela = Tela.INICIO
                                             }
                                         },
-                                    )
+                                        ))
+                                    }
                                 },
-                                aoAviso = { aviso = it },
+                                aoAviso = { mostrarAviso(it) },
                             )
                             Tela.HISTORICO -> TelaHistorico(
                                 dados = d,
@@ -987,14 +1350,21 @@ fun AppQualifica(
                                 rascunho = rascunhoConfig,
                                 aoVoltar = { tela = Tela.INICIO },
                                 aoSalvar = {
-                                    gravar()
-                                    // Salvar limpa o rascunho: o novo nasce
-                                    // igual ao gravado e edicoes seguintes
-                                    // continuam preservadas ao sair.
-                                    rascunhoConfig = null
-                                    prepararRascunhoConfig()
+                                    if (!podeEditar()) {
+                                        false
+                                    } else {
+                                        val gravou = gravar()
+                                        if (gravou) {
+                                            // Salvar limpa o rascunho: o novo
+                                            // nasce igual ao gravado e edicoes
+                                            // seguintes continuam preservadas.
+                                            rascunhoConfig = null
+                                            prepararRascunhoConfig()
+                                        }
+                                        gravou
+                                    }
                                 },
-                                aoAviso = { aviso = it },
+                                aoAviso = { mostrarAviso(it) },
                             )
                         }
                     }
@@ -1041,7 +1411,7 @@ fun AppQualifica(
                             TopoApp(
                                 nomeUsuario = d.nomeUsuario,
                                 aoMenu = { menuAberto = true },
-                                aoEditarNome = { editandoNome = true },
+                                aoEditarNome = { abrirEditarNome() },
                             )
                             Box(
                                 Modifier
@@ -1054,19 +1424,33 @@ fun AppQualifica(
                 }
             }
             if (tela == Tela.INICIO) {
-                BotaoNovo(Modifier.align(Alignment.BottomEnd)) {
-                    prepararRascunhoAluno(-1)
-                    editando = -1
-                    tela = Tela.FORM
+                BotaoNovo(
+                    Modifier.align(Alignment.BottomEnd)
+                        .isolarFundoModal(fundoIsolado),
+                ) {
+                    if (podeEditar()) {
+                        prepararRascunhoAluno(-1)
+                        editando = -1
+                        tela = Tela.FORM
+                    }
                 }
             }
+            Box(
+                Modifier.fillMaxSize().isolarFundoModal(
+                    aviso != null || avisoEmSaida || editandoNome,
+                ),
+            ) {
             Gaveta(
                 aberta = menuAberto,
+                exportando = exportando,
+                importando = importando,
                 aoFechar = { menuAberto = false },
                 aoConfig = {
-                    prepararRascunhoConfig()
-                    menuAberto = false
-                    tela = Tela.CONFIG
+                    if (podeEditar()) {
+                        prepararRascunhoConfig()
+                        menuAberto = false
+                        tela = Tela.CONFIG
+                    }
                 },
                 aoExportar = {
                     // Como no antigo, exportar e importar nao fecham a
@@ -1074,16 +1458,30 @@ fun AppQualifica(
                     exportarBackup()
                 },
                 aoImportar = {
-                    try {
+                    if (exportando || importando) {
+                        mostrarAviso(
+                            AvisoCartao(
+                                "Aguarde",
+                                "Já há uma importação ou exportação " +
+                                    "em andamento.",
+                            ),
+                        )
+                    } else try {
                         importar.launch(arrayOf("application/json", "*/*"))
                     } catch (e: Exception) {
-                        aviso = AvisoCartao(
+                        mostrarAviso(AvisoCartao(
                             "Não foi possível importar",
                             "Nenhum seletor de arquivos foi encontrado neste celular.",
-                        )
+                        ))
                     }
                 },
             )
+            }
+            Box(
+                Modifier.fillMaxSize().isolarFundoModal(
+                    aviso != null || avisoEmSaida,
+                ),
+            ) {
             AnimatedVisibility(
                 visible = editandoNome,
                 enter = fadeIn(tween(220)),
@@ -1092,15 +1490,24 @@ fun AppQualifica(
                 CartaoEditarNome(
                     nomeAtual = d.nomeUsuario ?: "",
                     visivel = editandoNome,
+                    chaveAbertura = nomeAberturaId,
                     aoFechar = { editandoNome = false },
                     aoSalvar = { nome ->
-                        d.nomeUsuario = nome
-                        gravar()
-                        editandoNome = false
+                        if (podeEditar()) {
+                            d.nomeUsuario = nome
+                            gravar()
+                            editandoNome = false
+                        }
                     },
                 )
             }
+            }
             if (primeiraVez) {
+                Box(
+                    Modifier.fillMaxSize().isolarFundoModal(
+                        aviso != null || avisoEmSaida || bemVindo != null,
+                    ),
+                ) {
                 PrimeiraVez(
                     expandindo = bemVindo != null,
                     aoContinuar = { nome, origem, tamanho ->
@@ -1111,10 +1518,16 @@ fun AppQualifica(
                         tamanhoBotaoBemVindo = tamanho
                         bemVindo = nome
                     },
-                    aoAviso = { aviso = it },
+                    aoAviso = { mostrarAviso(it) },
                 )
+                }
             }
             if (bemVindo != null) {
+                Box(
+                    Modifier.fillMaxSize().isolarFundoModal(
+                        aviso != null || avisoEmSaida,
+                    ),
+                ) {
                 BemVindo(
                     nome = bemVindo ?: "",
                     origem = origemBemVindo,
@@ -1122,21 +1535,30 @@ fun AppQualifica(
                     aoEsconderPrimeiraVez = { primeiraVez = false },
                     aoTerminar = { bemVindo = null },
                 )
+                }
             }
         }
-        // Ultimo aviso retido para a saida animar fade mais subida
-        // inversa, como o fecharAviso de 230 ms do antigo.
+        // Ultimo aviso retido so para a saida animar: aviso novo
+        // aparece na hora (aviso ?: ultimoAviso), sem um quadro do
+        // anterior. A identidade acompanha para foco e entrada.
         var ultimoAviso by remember { mutableStateOf<AvisoCartao?>(null) }
-        LaunchedEffect(aviso) { if (aviso != null) ultimoAviso = aviso }
+        var ultimoAvisoId by remember { mutableIntStateOf(0) }
+        LaunchedEffect(aviso, avisoId) {
+            if (aviso != null) {
+                ultimoAviso = aviso
+                ultimoAvisoId = avisoId
+            }
+        }
         AnimatedVisibility(
             visible = aviso != null,
             enter = fadeIn(tween(220)),
             exit = fadeOut(tween(220)),
         ) {
-            ultimoAviso?.let { a ->
+            (aviso ?: ultimoAviso)?.let { a ->
                 CartaoAviso(
                     aviso = a,
                     visivel = aviso != null,
+                    chave = if (aviso != null) avisoId else ultimoAvisoId,
                     aoFechar = { aviso = null },
                     aoDescartar = { descartarAviso() },
                     aoCompartilhar = { compartilharBackup() },
@@ -1222,15 +1644,10 @@ fun abrirWhats(ctx: android.content.Context, dados: Dados, a: Aluno): Boolean {
 
 fun salvarNosDownloads(ctx: android.content.Context, texto: String): Uri {
     if (Build.VERSION.SDK_INT >= 29) {
-        val valores = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, "qualifica-backup.json")
-            put(MediaStore.Downloads.MIME_TYPE, "application/json")
-            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-        }
         val resolver = ctx.contentResolver
-        // Sobrescreve o backup anterior de mesmo nome, como o Cordova
-        // fazia. Apagar e inserir de novo podia gerar
-        // "qualifica-backup (1).json" se a exclusao fosse recusada.
+        // Backup anterior so sai depois que o novo esta inteiro
+        // gravado num temporario pendente (invisivel nos Downloads):
+        // falha no meio nao trunca nem apaga o backup que ja existia.
         var existente: Uri? = null
         // So a raiz dos Downloads: backup de mesmo nome dentro de uma
         // subpasta nao e o nosso e nao pode ser sobrescrito.
@@ -1253,18 +1670,85 @@ fun salvarNosDownloads(ctx: android.content.Context, texto: String): Uri {
                 )
             }
         }
-        val uri = existente
-            ?: resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, valores)
-            ?: throw IllegalStateException("sem uri")
-        resolver.openOutputStream(uri, "wt")?.use { it.write(texto.toByteArray()) }
-            ?: throw IllegalStateException("sem saida")
-        return uri
+        val valoresTmp = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, ".qualifica-backup.tmp.json")
+            put(MediaStore.Downloads.MIME_TYPE, "application/json")
+            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val tmp = resolver.insert(
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            valoresTmp,
+        ) ?: throw IllegalStateException("sem uri")
+        try {
+            val saida = resolver.openOutputStream(tmp, "wt")
+                ?: throw IllegalStateException("sem saida")
+            saida.use { fluxo ->
+                fluxo.write(texto.toByteArray(Charsets.UTF_8))
+                fluxo.flush()
+                runCatching {
+                    (fluxo as? java.io.FileOutputStream)?.fd?.sync()
+                }
+            }
+        } catch (e: Exception) {
+            runCatching { resolver.delete(tmp, null, null) }
+            throw e
+        }
+        // Novo inteiro no temporario: agora sim troca o nome. Apagar
+        // o anterior antes de renomear evita "qualifica-backup (1)".
+        val anterior = existente
+        if (anterior != null) {
+            runCatching { resolver.delete(anterior, null, null) }
+        }
+        val valoresFinais = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, "qualifica-backup.json")
+            put(MediaStore.Downloads.IS_PENDING, 0)
+        }
+        val atualizados = try {
+            resolver.update(tmp, valoresFinais, null, null)
+        } catch (e: Exception) {
+            0
+        }
+        if (atualizados == 0) {
+            // Renomear falhou depois de gravar: pelo menos publica o
+            // temporario para o backup nao ficar invisivel, e avisa
+            // pelo erro para nao anunciar o nome errado.
+            runCatching {
+                resolver.update(
+                    tmp,
+                    ContentValues().apply {
+                        put(MediaStore.Downloads.IS_PENDING, 0)
+                    },
+                    null,
+                    null,
+                )
+            }
+            throw IllegalStateException("sem renomear backup")
+        }
+        return tmp
     }
-    val arquivo = File(
-        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-        "qualifica-backup.json",
+    val pasta = Environment.getExternalStoragePublicDirectory(
+        Environment.DIRECTORY_DOWNLOADS,
     )
-    arquivo.writeText(texto)
+    val arquivo = File(pasta, "qualifica-backup.json")
+    val temporario = File(pasta, ".qualifica-backup.tmp.json")
+    try {
+        temporario.outputStream().use { saida ->
+            saida.write(texto.toByteArray(Charsets.UTF_8))
+            saida.flush()
+            runCatching { saida.fd.sync() }
+        }
+    } catch (e: Exception) {
+        runCatching { temporario.delete() }
+        throw e
+    }
+    // Renomear por cima troca sem truncar o anterior antes da hora.
+    if (!temporario.renameTo(arquivo)) {
+        runCatching { arquivo.delete() }
+        if (!temporario.renameTo(arquivo)) {
+            throw IllegalStateException("sem renomear backup")
+        }
+    }
     return FileProvider.getUriForFile(ctx, "com.emery.qualifica.arquivos", arquivo)
 }
 
@@ -1303,11 +1787,17 @@ fun BotaoQualifica(
     fundo: Color,
     corTexto: Color = Color.White,
     modifier: Modifier = Modifier,
+    habilitado: Boolean = true,
     aoClicar: () -> Unit,
 ) {
-    var apertado by remember { mutableStateOf(false) }
+    // Clickable de verdade: toque, Enter, Espaco e centro do D-pad
+    // acionam; pressao encolhe sem ripple e o foco de teclado ganha
+    // anel azul. DetectTapGestures nao respondia ao teclado.
+    val interacao = remember { MutableInteractionSource() }
+    val apertado by interacao.collectIsPressedAsState()
+    val focado by interacao.collectIsFocusedAsState()
     val escala by animateFloatAsState(
-        if (apertado) 0.98f else 1f,
+        if (apertado && habilitado) 0.98f else 1f,
         tween(120),
         label = "botao",
     )
@@ -1316,24 +1806,32 @@ fun BotaoQualifica(
             .heightIn(min = 48.dp)
             .semantics(mergeDescendants = true) {
                 role = Role.Button
-                onClick {
-                    aoClicar()
-                    true
-                }
+                if (!habilitado) disabled()
             }
-            .focusable()
             .scale(escala)
+            .clickable(
+                interactionSource = interacao,
+                indication = null,
+                enabled = habilitado,
+                role = Role.Button,
+            ) { aoClicar() }
             .clip(RoundedCornerShape(13.dp))
             .background(fundo)
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onPress = {
-                        apertado = true
-                        tryAwaitRelease()
-                        apertado = false
-                    },
-                    onTap = { aoClicar() },
-                )
+            .drawWithContent {
+                drawContent()
+                if (focado && habilitado) {
+                    val larguraAnel = 2.dp.toPx()
+                    drawRoundRect(
+                        color = Azul,
+                        topLeft = Offset(larguraAnel / 2, larguraAnel / 2),
+                        size = androidx.compose.ui.geometry.Size(
+                            size.width - larguraAnel,
+                            size.height - larguraAnel,
+                        ),
+                        cornerRadius = CornerRadius(13.dp.toPx(), 13.dp.toPx()),
+                        style = Stroke(width = larguraAnel),
+                    )
+                }
             }
             .padding(vertical = 13.dp, horizontal = 16.dp),
         contentAlignment = Alignment.Center,
@@ -1420,10 +1918,14 @@ fun Abertura() {
 
 @Composable
 fun TopoApp(nomeUsuario: String?, aoMenu: () -> Unit, aoEditarNome: () -> Unit) {
+    // Mesma coluna do conteudo (560 dp com 18 dp de margem): em tela
+    // larga o cabecalho nao estica alem dos cartoes.
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
     Column(
         Modifier
+            .widthIn(max = 560.dp)
             .fillMaxWidth()
-            .padding(start = 22.dp, end = 22.dp, top = 10.dp, bottom = 6.dp),
+            .padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 6.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Image(
@@ -1499,11 +2001,14 @@ fun TopoApp(nomeUsuario: String?, aoMenu: () -> Unit, aoEditarNome: () -> Unit) 
             }
         }
     }
+    }
 }
 
 @Composable
 fun BotaoNovo(modifier: Modifier, aoClicar: () -> Unit) {
-    var apertado by remember { mutableStateOf(false) }
+    val interacao = remember { MutableInteractionSource() }
+    val apertado by interacao.collectIsPressedAsState()
+    val focado by interacao.collectIsFocusedAsState()
     val escala by animateFloatAsState(
         if (apertado) 0.9f else 1f,
         tween(150),
@@ -1520,12 +2025,7 @@ fun BotaoNovo(modifier: Modifier, aoClicar: () -> Unit) {
             .semantics(mergeDescendants = true) {
                 role = Role.Button
                 contentDescription = "Novo aluno"
-                onClick {
-                    aoClicar()
-                    true
-                }
             }
-            .focusable()
             .imePadding()
             .navigationBarsPadding()
             .padding(end = 20.dp, bottom = 24.dp)
@@ -1540,17 +2040,28 @@ fun BotaoNovo(modifier: Modifier, aoClicar: () -> Unit) {
                 scaleY = escala
                 rotationZ = giro
             }
+            .clickable(
+                interactionSource = interacao,
+                indication = null,
+                role = Role.Button,
+            ) { aoClicar() }
             .clip(RoundedCornerShape(20.dp))
             .background(Azul)
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onPress = {
-                        apertado = true
-                        tryAwaitRelease()
-                        apertado = false
-                    },
-                    onTap = { aoClicar() },
-                )
+            .drawWithContent {
+                drawContent()
+                if (focado) {
+                    val larguraAnel = 2.dp.toPx()
+                    drawRoundRect(
+                        color = Color.White,
+                        topLeft = Offset(larguraAnel / 2, larguraAnel / 2),
+                        size = androidx.compose.ui.geometry.Size(
+                            size.width - larguraAnel,
+                            size.height - larguraAnel,
+                        ),
+                        cornerRadius = CornerRadius(20.dp.toPx(), 20.dp.toPx()),
+                        style = Stroke(width = larguraAnel),
+                    )
+                }
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -1646,6 +2157,7 @@ fun TelaInicio(
     filtro: String,
     aoFiltrar: (String) -> Unit,
     listaState: androidx.compose.foundation.lazy.LazyListState,
+    chipsState: ScrollState,
     aoHistorico: () -> Unit,
     aoCobrar: (Aluno) -> Unit,
     aoRecebi: (Aluno) -> Unit,
@@ -1677,11 +2189,16 @@ fun TelaInicio(
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
     LazyColumn(
         // widthIn antes de preencher: teto de 560 dp de verdade.
+        // Padding de topo na propria lista (nao so no contentPadding):
+        // o stickyHeader gruda no topo da area da lista, entao sem
+        // isto a busca fixa ficava escondida atras do cabecalho e
+        // intocavel. Posicao inicial igual a de antes, sem salto.
         Modifier.widthIn(max = 560.dp).fillMaxSize().imePadding()
-            .padding(horizontal = 18.dp),
+            .padding(horizontal = 18.dp)
+            .padding(top = topoPadding),
         state = listaState,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            top = topoPadding + 14.dp,
+            top = 14.dp,
             bottom = 110.dp,
         ),
     ) {
@@ -1689,7 +2206,7 @@ fun TelaInicio(
             // Cartao do mes, toque abre o historico.
             Box(
                 Modifier
-                    .subirAoEntrar()
+                    .subirAoEntrar(chave = "hero")
                     .fillMaxWidth()
                     .semantics(mergeDescendants = true) {
                         role = Role.Button
@@ -1732,6 +2249,7 @@ fun TelaInicio(
                         FontWeight.ExtraBold,
                         Color.White,
                         Modifier.padding(top = 6.dp, bottom = 2.dp),
+                        maxLinhas = 1,
                     )
                     TextoQualifica(
                         "${resumo.pagos} de ${resumo.ativos} mensalidades recebidas",
@@ -1745,12 +2263,21 @@ fun TelaInicio(
                     }
                     // Barra nasce de 0 e enche em 700 ms, como a
                     // transition de width do antigo.
-                    val barra = remember { Animatable(0f) }
+                    val barra = remember {
+                        Animatable(
+                            if ("barraHero" in jaEntrouNaSessao) {
+                                fracao.coerceIn(0f, 1f)
+                            } else {
+                                0f
+                            },
+                        )
+                    }
                     LaunchedEffect(fracao) {
                         barra.animateTo(
                             fracao.coerceIn(0f, 1f),
                             tween(700, easing = CubicBezierEasing(0.2f, 0.8f, 0.3f, 1f)),
                         )
+                        jaEntrouNaSessao.add("barraHero")
                     }
                     val largura = barra.value
                     Box(
@@ -1798,7 +2325,8 @@ fun TelaInicio(
                 }
             }
             Row(
-                Modifier.padding(top = 14.dp, bottom = 14.dp),
+                Modifier.padding(top = 14.dp, bottom = 14.dp)
+                    .height(IntrinsicSize.Min),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Stat(resumo.atrasados, "Atrasados", Color(0xFFDC2626), Modifier.weight(1f), 0)
@@ -1840,7 +2368,7 @@ fun TelaInicio(
             Row(
                 Modifier
                     .padding(top = 8.dp, bottom = 10.dp)
-                    .horizontalScroll(rememberScrollState()),
+                    .horizontalScroll(chipsState),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Chip("Todos", filtro == "todos") { aoFiltrar("todos") }
@@ -1850,7 +2378,17 @@ fun TelaInicio(
             }
             if (lista.isEmpty()) {
                 TextoQualifica(
-                    "Nenhum aluno aqui ainda.\nToque em Novo aluno para cadastrar.",
+                    when {
+                        busca.isNotBlank() ->
+                            "Nenhum aluno encontrado para \"" +
+                                busca.trim() + "\"."
+                        filtro != "todos" ->
+                            "Nenhum aluno neste filtro."
+                        dados.alunos.isEmpty() ->
+                            "Nenhum aluno aqui ainda.\n" +
+                                "Toque em Novo aluno para cadastrar."
+                        else -> "Nenhum aluno aqui ainda."
+                    },
                     14,
                     cor = Color(0xFF94A3B8),
                     modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp, horizontal = 10.dp),
@@ -1863,6 +2401,7 @@ fun TelaInicio(
                 aluno = a,
                 status = s,
                 atrasoAnimacao = atrasoCascata(idx),
+                chaveSessao = "aluno-" + System.identityHashCode(a),
                 aoCobrar = { aoCobrar(a) },
                 aoRecebi = { aoRecebi(a) },
                 aoDesfazer = { aoDesfazer(a) },
@@ -1878,12 +2417,13 @@ fun ColunaResumo(rotulo: String, valor: String, modifier: Modifier = Modifier) {
     Column(modifier) {
         TextoQualifica(
             rotulo, 11, FontWeight.SemiBold, Color(0xFFBFDBFE),
-            maxLinhas = 1, semCorte = true,
+            maxLinhas = 1,
         )
-        // Sem reticencias: valor com milhar nao corta.
+        // Em fonte grande, reticencias dentro da propria coluna em
+        // vez de invadir a vizinha (overflow visivel fazia isso).
         TextoQualifica(
             valor, 15, FontWeight.ExtraBold, Color.White,
-            maxLinhas = 1, semCorte = true,
+            maxLinhas = 1,
         )
     }
 }
@@ -1892,7 +2432,8 @@ fun ColunaResumo(rotulo: String, valor: String, modifier: Modifier = Modifier) {
 fun Stat(numero: Int, rotulo: String, cor: Color, modifier: Modifier, atrasoMs: Int = 0) {
     Column(
         modifier
-            .subirAoEntrar(atrasoMs)
+            .subirAoEntrar(atrasoMs, chave = "stat-" + rotulo)
+            .fillMaxHeight()
             .semantics(mergeDescendants = true) {
                 contentDescription = "$rotulo: $numero"
             }
@@ -1952,16 +2493,21 @@ fun CartaoAluno(
     aluno: Aluno,
     status: Status,
     atrasoAnimacao: Int,
+    chaveSessao: String,
     aoCobrar: () -> Unit,
     aoRecebi: () -> Unit,
     aoDesfazer: () -> Unit,
     aoEditar: () -> Unit,
 ) {
     // Atraso negativo: fora dos primeiros visiveis, entra direto.
-    var entrou by remember { mutableStateOf(atrasoAnimacao < 0) }
+    // Quem ja entrou nesta sessao nao repete a cascata ao rolar.
+    var entrou by remember {
+        mutableStateOf(atrasoAnimacao < 0 || chaveSessao in jaEntrouNaSessao)
+    }
     LaunchedEffect(Unit) {
-        if (atrasoAnimacao > 0) delay(atrasoAnimacao.toLong())
+        if (!entrou && atrasoAnimacao > 0) delay(atrasoAnimacao.toLong())
         entrou = true
+        jaEntrouNaSessao.add(chaveSessao)
     }
     val curva = CubicBezierEasing(0.2f, 0.8f, 0.3f, 1f)
     val alfa by animateFloatAsState(
@@ -2005,7 +2551,7 @@ fun CartaoAluno(
                     modifier = Modifier.padding(top = 3.dp),
                 )
             }
-            Selo(status)
+            Selo(status, chaveSessao)
         }
         Row(
             Modifier.padding(top = 14.dp).height(IntrinsicSize.Min),
@@ -2015,27 +2561,40 @@ fun CartaoAluno(
                 // Ainda nao comecou: sem cobranca e sem Recebi antes do
                 // primeiro vencimento, igual a fora de esperado, pendente
                 // e avisos. So editar.
+                // Cartao ainda invisivel na cascata nao aceita toque,
+                // teclado nem TalkBack: botoes nascem desabilitados
+                // e liberam quando o cartao entra.
                 BotaoQualifica(
                     "Editar",
                     Color(0xFFF1F5F9),
                     Marinho,
                     Modifier.weight(1f).fillMaxHeight(),
+                    habilitado = entrou,
                 ) { aoEditar() }
             } else if (status.tipo != TipoStatus.OK) {
-                BotaoWhats(Modifier.weight(1.6f).fillMaxHeight()) { aoCobrar() }
-                BotaoQualifica("Recebi", Azul, modifier = Modifier.weight(1f).fillMaxHeight()) { aoRecebi() }
+                BotaoWhats(
+                    Modifier.weight(1.6f).fillMaxHeight(),
+                    habilitado = entrou,
+                ) { aoCobrar() }
+                BotaoQualifica(
+                    "Recebi", Azul,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    habilitado = entrou,
+                ) { aoRecebi() }
             } else {
                 BotaoQualifica(
                     "Desfazer pagamento",
                     Color(0xFFF1F5F9),
                     Marinho,
                     Modifier.weight(1f).fillMaxHeight(),
+                    habilitado = entrou,
                 ) { aoDesfazer() }
             }
             if (!status.naoComecou) {
                 BotaoQualifica(
                     "Editar", Color(0xFFF1F5F9), Marinho,
                     Modifier.fillMaxHeight(),
+                    habilitado = entrou,
                 ) { aoEditar() }
             }
         }
@@ -2043,7 +2602,7 @@ fun CartaoAluno(
 }
 
 @Composable
-fun Selo(status: Status) {
+fun Selo(status: Status, chaveSessao: String = "") {
     val (fundo, cor) = when (status.tipo) {
         TipoStatus.ATRASO -> Color(0xFFFEE2E2) to Color(0xFFB91C1C)
         TipoStatus.AVISO -> Color(0xFFFEF3C7) to Color(0xFF92400E)
@@ -2052,8 +2611,14 @@ fun Selo(status: Status) {
     }
     // pop do antigo: scale(.7) e fade em 350 ms com overshoot,
     // de novo quando o status muda, como o render recriava o selo.
-    var entrou by remember(status.texto) { mutableStateOf(false) }
-    LaunchedEffect(status.texto) { entrou = true }
+    val chaveSelo = chaveSessao + "-selo-" + status.texto
+    var entrou by remember(status.texto) {
+        mutableStateOf(chaveSelo in jaEntrouNaSessao)
+    }
+    LaunchedEffect(status.texto) {
+        entrou = true
+        jaEntrouNaSessao.add(chaveSelo)
+    }
     val curvaPop = CubicBezierEasing(0.2f, 0.9f, 0.3f, 1.4f)
     val escalaSelo by animateFloatAsState(
         if (entrou) 1f else 0.7f, tween(350, easing = curvaPop), label = "seloEscala",
@@ -2077,12 +2642,19 @@ fun Selo(status: Status) {
 }
 
 @Composable
-fun BotaoWhats(modifier: Modifier, aoClicar: () -> Unit) {
+fun BotaoWhats(
+    modifier: Modifier,
+    habilitado: Boolean = true,
+    aoClicar: () -> Unit,
+) {
     Box(
         modifier
             .heightIn(min = 48.dp)
-            .semantics(mergeDescendants = true) { role = Role.Button }
-            .pressionavel { aoClicar() }
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                if (!habilitado) disabled()
+            }
+            .pressionavel(habilitado = habilitado) { aoClicar() }
             .clip(RoundedCornerShape(13.dp))
             .background(VerdeWhats)
             .padding(vertical = 13.dp, horizontal = 12.dp),
@@ -2129,13 +2701,19 @@ fun TelaForm(
     aoExcluir: () -> Unit,
     aoAviso: (AvisoCartao) -> Unit,
 ) {
-    val existente = dados.alunos.getOrNull(editando)
+    // Retrato congelado da abertura: salvar ou excluir limpa o
+    // rascunho e zera o editando no App durante a transicao de
+    // saida, e sem congelar o titulo trocava para "Novo aluno" e os
+    // campos apagavam na frente do usuario.
+    val editandoCongelado = remember { editando }
+    val existente = remember { dados.alunos.getOrNull(editandoCongelado) }
     // Campos ligados ao rascunho guardado fora da tela: sair e voltar
     // mantem o digitado, sem gravar sozinho. Reserva local so se o
     // toque que abriu a tela nao preparou o rascunho.
-    val rascunhoEfetivo = rascunho ?: remember(editando) {
+    val rascunhoCongelado = remember { rascunho }
+    val rascunhoEfetivo = rascunhoCongelado ?: remember {
         RascunhoAluno(
-            editando = editando,
+            editando = editandoCongelado,
             nome = existente?.nome ?: "",
             resp = existente?.resp ?: "",
             whats = existente?.whats ?: "",
@@ -2166,7 +2744,7 @@ fun TelaForm(
             .padding(top = topoPadding + 22.dp, bottom = 22.dp),
     ) {
         TextoQualifica(
-            if (editando >= 0) "Editar aluno" else "Novo aluno",
+            if (editandoCongelado >= 0) "Editar aluno" else "Novo aluno",
             19,
             FontWeight.ExtraBold,
             modifier = Modifier.padding(bottom = 18.dp),
@@ -2188,6 +2766,8 @@ fun TelaForm(
                     .semantics(mergeDescendants = true) {
                         role = Role.Button
                         contentDescription = "Curso: $curso"
+                        stateDescription =
+                            if (cursoAberto) "Expandido" else "Recolhido"
                     }
                     .pressionavel { cursoAberto = true }
                     .clip(RoundedCornerShape(15.dp))
@@ -2207,6 +2787,7 @@ fun TelaForm(
             ) {
                 (if (curso in CURSOS) CURSOS else listOf(curso) + CURSOS).forEach { c ->
                     DropdownMenuItem(
+                        modifier = Modifier.semantics { selected = c == curso },
                         text = {
                             TextoQualifica(
                                 c,
@@ -2241,8 +2822,11 @@ fun TelaForm(
             }
         }
         // Menu abre ja rolado ate o mes selecionado, com um de contexto.
+        // A chave inclui cada abertura: rolar o menu, fechar e reabrir
+        // volta ao selecionado em vez de ficar onde parou.
+        var aberturaMenuMes by remember { mutableIntStateOf(0) }
         val densidadeMes = LocalDensity.current
-        val estadoMeses = remember(inicio, mesesInicio) {
+        val estadoMeses = remember(aberturaMenuMes, inicio, mesesInicio) {
             val indice = mesesInicio.indexOfFirst { chaveMes(it) == inicio }
             val alturaItemPx = with(densidadeMes) { 48.dp.roundToPx() }
             ScrollState(initial = (indice - 1).coerceAtLeast(0) * alturaItemPx)
@@ -2258,8 +2842,13 @@ fun TelaForm(
                             (mesInicio?.let {
                                 nomeMes(it) + " de " + it.year
                             } ?: inicio)
+                        stateDescription =
+                            if (inicioAberto) "Expandido" else "Recolhido"
                     }
-                    .pressionavel { inicioAberto = true }
+                    .pressionavel {
+                        aberturaMenuMes++
+                        inicioAberto = true
+                    }
                     .clip(RoundedCornerShape(15.dp))
                     .background(Color.White)
                     .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(15.dp))
@@ -2285,6 +2874,9 @@ fun TelaForm(
             ) {
                 for (mes in mesesInicio) {
                     DropdownMenuItem(
+                        modifier = Modifier.semantics {
+                            selected = chaveMes(mes) == inicio
+                        },
                         text = {
                             TextoQualifica(
                                 nomeMes(mes).replaceFirstChar { it.uppercase() } +
@@ -2344,7 +2936,7 @@ fun TelaForm(
                 }
             }
         }
-        if (editando >= 0) {
+        if (editandoCongelado >= 0) {
             BotaoQualifica(
                 "Excluir aluno",
                 Color(0xFFF1F5F9),
@@ -2370,14 +2962,16 @@ fun TelaHistorico(
     val chave = chaveMes(mes)
     val pagos = remember(dados, versao, chave) {
         dados.alunos.filter { pagoNoMes(it, chave) }
-            .sortedByDescending { it.pagos[chave] }
+            // Instante de verdade, nao texto: "10:00-03:00" e
+            // "12:00Z" ordenam pelo momento, e a data exibida sai
+            // no fuso do aparelho para os dois formatos.
+            .sortedByDescending { parseInstante(it.pagos[chave]) ?: Instant.MIN }
             .map { a ->
-                val pagoEm = runCatching {
-                    Instant.parse(a.pagos[chave])
-                        .atZone(java.time.ZoneId.systemDefault())
-                        .toLocalDate()
-                        .format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
-                }.getOrDefault("")
+                val pagoEm = parseInstante(a.pagos[chave])
+                    ?.atZone(java.time.ZoneId.systemDefault())
+                    ?.toLocalDate()
+                    ?.format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+                    ?: ""
                 Triple(a, valorDoAluno(dados, a), pagoEm)
             }
     }
@@ -2392,41 +2986,53 @@ fun TelaHistorico(
             .padding(horizontal = 18.dp)
             .padding(top = topoPadding),
     ) {
-        TextoQualifica(
-            "Pagamentos de " + nomeMes(mes),
-            19,
-            FontWeight.ExtraBold,
-            modifier = Modifier.padding(top = 22.dp, bottom = 18.dp),
-        )
-        Row(
-            Modifier.fillMaxWidth().padding(bottom = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            BotaoSeta("‹", true, "Mês anterior") { desloc -= 1 }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                TextoQualifica(
-                    nomeMes(mes).replaceFirstChar { it.uppercase() } + " de " + mes.year,
-                    18,
-                    FontWeight.ExtraBold,
-                )
-                TextoQualifica(
-                    "${pagos.size} pagamento${if (pagos.size == 1) "" else "s"} · " +
-                        fmtValor(total),
-                    13,
-                    cor = CinzaTexto,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
-            BotaoSeta("›", desloc < 0, "Próximo mês") {
-                desloc = minOf(0, desloc + 1)
-            }
-        }
+        // Titulo e seletor de mes dentro da lista: em altura
+        // pequena (paisagem, fonte grande) rolam junto em vez de
+        // espremer a lista ate cortar; Voltar fica fixo embaixo.
         LazyColumn(
             Modifier.weight(1f),
             state = listaState,
             contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 16.dp),
         ) {
+            item {
+                TextoQualifica(
+                    "Pagamentos de " + nomeMes(mes),
+                    19,
+                    FontWeight.ExtraBold,
+                    modifier = Modifier.padding(top = 22.dp, bottom = 18.dp),
+                )
+                Row(
+                    Modifier.fillMaxWidth().padding(bottom = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    BotaoSeta("‹", true, "Mês anterior") { desloc -= 1 }
+                    Column(
+                        Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        TextoQualifica(
+                            nomeMes(mes).replaceFirstChar { it.uppercase() } +
+                                " de " + mes.year,
+                            18,
+                            FontWeight.ExtraBold,
+                            maxLinhas = 1,
+                        )
+                        TextoQualifica(
+                            "${pagos.size} pagamento" +
+                                "${if (pagos.size == 1) "" else "s"} · " +
+                                fmtValor(total),
+                            13,
+                            cor = CinzaTexto,
+                            modifier = Modifier.padding(top = 2.dp),
+                            maxLinhas = 1,
+                        )
+                    }
+                    BotaoSeta("›", desloc < 0, "Próximo mês") {
+                        desloc = minOf(0, desloc + 1)
+                    }
+                }
+            }
             if (pagos.isEmpty()) {
                 item {
                     TextoQualifica(
@@ -2522,7 +3128,7 @@ fun TelaConfig(
     scrollState: androidx.compose.foundation.ScrollState,
     rascunho: RascunhoConfig?,
     aoVoltar: () -> Unit,
-    aoSalvar: () -> Unit,
+    aoSalvar: () -> Boolean,
     aoAviso: (AvisoCartao) -> Unit,
 ) {
     val rascunhoEfetivo = rascunho ?: remember {
@@ -2610,13 +3216,16 @@ fun TelaConfig(
                 // antigo: mostra o valor que realmente ficou salvo.
                 valorBasica = formatarValorCampo(dados.valores[CURSO_BASICA] ?: 150.0)
                 valorAvancada = formatarValorCampo(dados.valores[CURSO_AVANCADA] ?: 200.0)
-                aoSalvar()
-                aoAviso(
-                    AvisoCartao(
-                        "Tudo salvo",
-                        "Os valores e as mensagens foram atualizados.",
-                    ),
-                )
+                // So anuncia sucesso se gravou de verdade; a falha
+                // ja virou cartao no gravar() do App.
+                if (aoSalvar()) {
+                    aoAviso(
+                        AvisoCartao(
+                            "Tudo salvo",
+                            "Os valores e as mensagens foram atualizados.",
+                        ),
+                    )
+                }
             }
         }
         Spacer(Modifier.height(24.dp))
@@ -2631,6 +3240,8 @@ fun formatarValorCampo(v: Double): String =
 @Composable
 fun Gaveta(
     aberta: Boolean,
+    exportando: Boolean = false,
+    importando: Boolean = false,
     aoFechar: () -> Unit,
     aoConfig: () -> Unit,
     aoExportar: () -> Unit,
@@ -2707,9 +3318,36 @@ fun Gaveta(
                         TextoQualifica("Qualifica", 20, FontWeight.ExtraBold)
                     }
                 }
-                ItemMenu("R$", "Mensalidade e mensagem", "Valores por curso e texto de cobrança", aberta, aoConfig, focoPrimeiroItem)
-                ItemMenu("↓", "Exportar backup", "Salvar os alunos em um arquivo", aberta, aoExportar)
-                ItemMenu("↑", "Importar backup", "Recuperar alunos de um arquivo", aberta, aoImportar)
+                // Importando ou exportando, os itens desabilitam com
+                // estado visivel em vez de falhar em silencio.
+                val ocupado = exportando || importando
+                ItemMenu(
+                    "R$", "Mensalidade e mensagem",
+                    if (importando) {
+                        "Aguarde a importação terminar"
+                    } else {
+                        "Valores por curso e texto de cobrança"
+                    },
+                    aberta && !importando, aoConfig, focoPrimeiroItem,
+                )
+                ItemMenu(
+                    "↓", "Exportar backup",
+                    when {
+                        exportando -> "Exportando backup…"
+                        importando -> "Aguarde a importação terminar"
+                        else -> "Salvar os alunos em um arquivo"
+                    },
+                    aberta && !ocupado, aoExportar,
+                )
+                ItemMenu(
+                    "↑", "Importar backup",
+                    when {
+                        importando -> "Importando backup…"
+                        exportando -> "Aguarde a exportação terminar"
+                        else -> "Recuperar alunos de um arquivo"
+                    },
+                    aberta && !ocupado, aoImportar,
+                )
                 TextoQualifica(
                     "Os dados ficam salvos neste celular. Faça backup de vez em " +
                         "quando para não perder os cadastros.",
@@ -2735,7 +3373,11 @@ fun ItemMenu(
         Modifier
             .fillMaxWidth()
             .padding(bottom = 10.dp)
-            .semantics(mergeDescendants = true) { role = Role.Button }
+            .alpha(if (ativa) 1f else 0.45f)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                if (!ativa) disabled()
+            }
             .then(if (foco != null) Modifier.focusRequester(foco) else Modifier)
             .pressionavel(habilitado = ativa) { aoClicar() }
             .clip(RoundedCornerShape(16.dp))
@@ -2772,21 +3414,27 @@ fun ItemMenu(
 fun CartaoAviso(
     aviso: AvisoCartao,
     visivel: Boolean = true,
+    chave: Int = 0,
     aoFechar: () -> Unit,
     aoDescartar: () -> Unit,
     aoCompartilhar: () -> Unit,
 ) {
-    val focoPrimario = remember { FocusRequester() }
-    LaunchedEffect(visivel) {
+    // Foco e entrada chaveados pela identidade do aviso: aviso novo
+    // por cima do anterior foca e sobe de novo, sem herdar o estado.
+    val focoPrimario = remember(chave) { FocusRequester() }
+    var entrou by remember(chave) { mutableStateOf(false) }
+    LaunchedEffect(chave, visivel) {
         if (visivel) {
+            entrou = true
             delay(350)
             runCatching { focoPrimario.requestFocus() }
         }
     }
-    // Fade do veu em 220 ms e cartao subindo 24 dp em 250 ms,
-    // entrada e saida, como no antigo.
+    // Cartao sobe 24 dp na entrada e desce 24 dp na saida, 250 ms,
+    // como o fecharAviso do antigo. Nasce deslocado (entrou falso)
+    // para a entrada animar de verdade.
     val subida by animateFloatAsState(
-        if (visivel) 0f else 24f,
+        if (visivel && entrou) 0f else 24f,
         tween(250, easing = CubicBezierEasing(0.2f, 0.8f, 0.3f, 1f)),
         label = "avisoSubida",
     )
@@ -2799,11 +3447,18 @@ fun CartaoAviso(
             }
             .consumirToque(),
     )
-    Box(Modifier.fillMaxSize().navigationBarsPadding().imePadding(), contentAlignment = Alignment.BottomCenter) {
+    BoxWithConstraints(
+        Modifier.fillMaxSize().navigationBarsPadding().imePadding(),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        // Altura maxima com rolagem do texto: aviso longo ou fonte
+        // grande nao empurra os botoes para fora da tela.
+        val alturaMaxima = maxHeight * 0.85f
         Column(
             Modifier
                 .widthIn(max = 560.dp)
                 .fillMaxWidth()
+                .heightIn(max = alturaMaxima)
                 .padding(16.dp)
                 .offset(y = subida.dp)
                 .shadow(
@@ -2820,24 +3475,29 @@ fun CartaoAviso(
                 .consumirToque()
                 .padding(22.dp),
         ) {
-            Box(
-                Modifier.size(44.dp).clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFFEFF6FF)),
-                contentAlignment = Alignment.Center,
+            Column(
+                Modifier.weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
             ) {
+                Box(
+                    Modifier.size(44.dp).clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFFEFF6FF)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    TextoQualifica(
+                        "Q", 22, FontWeight.ExtraBold, Azul,
+                        Modifier.clearAndSetSemantics { },
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                TextoQualifica(aviso.titulo, 17, FontWeight.ExtraBold)
                 TextoQualifica(
-                    "Q", 22, FontWeight.ExtraBold, Azul,
-                    Modifier.clearAndSetSemantics { },
+                    aviso.texto,
+                    14,
+                    cor = Color(0xFF475569),
+                    modifier = Modifier.padding(top = 8.dp, bottom = 16.dp),
                 )
             }
-            Spacer(Modifier.height(12.dp))
-            TextoQualifica(aviso.titulo, 17, FontWeight.ExtraBold)
-            TextoQualifica(
-                aviso.texto,
-                14,
-                cor = Color(0xFF475569),
-                modifier = Modifier.padding(top = 8.dp, bottom = 16.dp),
-            )
             Row(
                 Modifier.height(IntrinsicSize.Min),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2871,7 +3531,7 @@ fun CartaoAviso(
                         "Cancelar",
                         Color(0xFFF1F5F9),
                         Marinho,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
                     ) { if (visivel) aoDescartar() }
                 } else {
                     BotaoQualifica(
@@ -2890,20 +3550,26 @@ fun CartaoAviso(
 fun CartaoEditarNome(
     nomeAtual: String,
     visivel: Boolean = true,
+    chaveAbertura: Int = 0,
     aoFechar: () -> Unit,
     aoSalvar: (String) -> Unit,
 ) {
-    var nome by remember { mutableStateOf(nomeAtual) }
-    val foco = remember { FocusRequester() }
+    // Estado chaveado por abertura: reabrir durante a saida nao
+    // herda texto nem foco da abertura anterior.
+    var nome by remember(chaveAbertura) { mutableStateOf(nomeAtual) }
+    val foco = remember(chaveAbertura) { FocusRequester() }
     val focoLocalNome = LocalFocusManager.current
-    LaunchedEffect(visivel) {
+    var entrou by remember(chaveAbertura) { mutableStateOf(false) }
+    LaunchedEffect(chaveAbertura, visivel) {
         if (visivel) {
+            entrou = true
             delay(250)
             runCatching { foco.requestFocus() }
         }
     }
+    // Sobe 24 dp na entrada e desce na saida, igual ao aviso.
     val subida by animateFloatAsState(
-        if (visivel) 0f else 24f,
+        if (visivel && entrou) 0f else 24f,
         tween(250, easing = CubicBezierEasing(0.2f, 0.8f, 0.3f, 1f)),
         label = "nomeSubida",
     )
@@ -2916,11 +3582,16 @@ fun CartaoEditarNome(
             }
             .consumirToque(),
     )
-    Box(Modifier.fillMaxSize().navigationBarsPadding().imePadding(), contentAlignment = Alignment.BottomCenter) {
+    BoxWithConstraints(
+        Modifier.fillMaxSize().navigationBarsPadding().imePadding(),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        val alturaMaxima = maxHeight * 0.85f
         Column(
             Modifier
                 .widthIn(max = 480.dp)
                 .fillMaxWidth()
+                .heightIn(max = alturaMaxima)
                 .padding(horizontal = 18.dp, vertical = 22.dp)
                 .offset(y = subida.dp)
                 .clip(RoundedCornerShape(24.dp))
@@ -2932,39 +3603,53 @@ fun CartaoEditarNome(
                 .consumirToque()
                 .padding(24.dp),
         ) {
-            TextoQualifica("Seu nome", 20, FontWeight.ExtraBold)
-            TextoQualifica(
-                "É assim que o aplicativo vai te receber.",
-                14,
-                cor = CinzaTexto,
-                modifier = Modifier.padding(top = 6.dp, bottom = 16.dp),
-            )
-            OutlinedTextField(
-                value = nome,
-                onValueChange = { nome = it },
-                modifier = Modifier.fillMaxWidth().focusRequester(foco)
-                    .semantics { contentDescription = "Seu nome" },
-                placeholder = { TextoQualifica("Seu nome", 16, cor = Color(0xFF94A3B8)) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.Words,
-                    imeAction = ImeAction.Done,
-                ),
-                keyboardActions = KeyboardActions(
-                    onDone = {
-                        if (nome.trim().isNotEmpty()) aoSalvar(nome.trim())
+            Column(
+                Modifier.weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                TextoQualifica("Seu nome", 20, FontWeight.ExtraBold)
+                TextoQualifica(
+                    "É assim que o aplicativo vai te receber.",
+                    14,
+                    cor = CinzaTexto,
+                    modifier = Modifier.padding(top = 6.dp, bottom = 16.dp),
+                )
+                OutlinedTextField(
+                    value = nome,
+                    onValueChange = { if (visivel) nome = it },
+                    modifier = Modifier.fillMaxWidth().focusRequester(foco)
+                        .semantics { contentDescription = "Seu nome" },
+                    placeholder = {
+                        TextoQualifica("Seu nome", 16, cor = Color(0xFF94A3B8))
                     },
-                ),
-                shape = RoundedCornerShape(15.dp),
-                textStyle = TextStyle(fontFamily = FonteInter, fontSize = 16.sp, color = Marinho, textAlign = TextAlign.Start),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = Azul,
-                    unfocusedBorderColor = Color(0xFFE2E8F0),
-                    focusedContainerColor = Color.White,
-                    unfocusedContainerColor = Color.White,
-                    cursorColor = Azul,
-                ),
-            )
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Words,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            if (visivel && nome.trim().isNotEmpty()) {
+                                aoSalvar(nome.trim())
+                            }
+                        },
+                    ),
+                    shape = RoundedCornerShape(15.dp),
+                    textStyle = TextStyle(
+                        fontFamily = FonteInter,
+                        fontSize = 16.sp,
+                        color = Marinho,
+                        textAlign = TextAlign.Start,
+                    ),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Azul,
+                        unfocusedBorderColor = Color(0xFFE2E8F0),
+                        focusedContainerColor = Color.White,
+                        unfocusedContainerColor = Color.White,
+                        cursorColor = Azul,
+                    ),
+                )
+            }
             Row(
                 Modifier.padding(top = 16.dp).height(IntrinsicSize.Min),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2973,11 +3658,16 @@ fun CartaoEditarNome(
                     "Cancelar", Color(0xFFF1F5F9), Marinho,
                     Modifier.weight(1f).fillMaxHeight(),
                 ) {
-                    focoLocalNome.clearFocus()
-                    aoFechar()
+                    if (visivel) {
+                        focoLocalNome.clearFocus()
+                        aoFechar()
+                    }
                 }
-                BotaoQualifica("Salvar", Azul, modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    if (nome.trim().isNotEmpty()) {
+                BotaoQualifica(
+                    "Salvar", Azul,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                ) {
+                    if (visivel && nome.trim().isNotEmpty()) {
                         focoLocalNome.clearFocus()
                         aoSalvar(nome.trim())
                     }
@@ -3005,7 +3695,10 @@ fun PrimeiraVez(
         tween(550, easing = CubicBezierEasing(0.2f, 0.9f, 0.3f, 1.2f)),
         label = "isotipoPrimeiraVez",
     )
-    Column(
+    // Altura pequena nao corta: coluna interna com altura minima da
+    // tela centra quando cabe e rola quando nao cabe (arranjo
+    // centrado direto na rolagem cortava o topo).
+    BoxWithConstraints(
         Modifier
             .fillMaxSize()
             .background(Color.White)
@@ -3013,8 +3706,15 @@ fun PrimeiraVez(
             .consumirToque()
             .statusBarsPadding()
             .navigationBarsPadding()
-            .imePadding()
-            .verticalScroll(rememberScrollState())
+            .imePadding(),
+    ) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+    ) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = maxHeight)
             .padding(28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -3085,7 +3785,12 @@ fun PrimeiraVez(
         Spacer(Modifier.height(16.dp))
         Box(
             Modifier
+                .heightIn(min = 48.dp)
                 .alpha(if (expandindo) 0f else 1f)
+                .semantics(mergeDescendants = true) {
+                    role = Role.Button
+                    if (expandindo) disabled()
+                }
                 .onGloballyPositioned {
                     origemBotao = it.positionInRoot()
                     tamanhoBotao = it.size
@@ -3107,9 +3812,12 @@ fun PrimeiraVez(
                 .clip(RoundedCornerShape(12.dp))
                 .background(Azul)
                 .padding(horizontal = 30.dp, vertical = 13.dp),
+            contentAlignment = Alignment.Center,
         ) {
             TextoQualifica("Continuar", 15, FontWeight.Bold, Color.White)
         }
+    }
+    }
     }
 }
 
