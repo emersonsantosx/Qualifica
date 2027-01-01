@@ -1,7 +1,34 @@
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+}
+
+// As logos originais ficam em base64 fora de res/ (kotlin/assets-src):
+// o AAPT rejeita qualquer arquivo .b64 dentro de res/. O Gradle decodifica
+// para uma pasta gerada antes de mesclar os recursos, sem etapa no workflow.
+val logosGeradas = layout.buildDirectory.dir("generated/logos/res")
+val decodificarLogos = tasks.register("decodificarLogos") {
+    val origem = rootProject.layout.projectDirectory.dir("assets-src")
+    inputs.dir(origem)
+    outputs.dir(logosGeradas)
+    doLast {
+        val destino = logosGeradas.get().asFile.resolve("drawable-nodpi")
+        destino.mkdirs()
+        listOf("logo_abertura", "logo_completa", "logo_isotipo").forEach { nome ->
+            val texto = origem.file("$nome.png.b64").asFile.readText()
+                .filterNot { it.isWhitespace() }
+            destino.resolve("$nome.png")
+                .writeBytes(Base64.getDecoder().decode(texto))
+        }
+    }
+}
+tasks.configureEach {
+    if (name.contains("Resources")) {
+        dependsOn(decodificarLogos)
+    }
 }
 
 android {
@@ -34,6 +61,9 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
+    sourceSets {
+        getByName("main") { res.srcDir(logosGeradas) }
+    }
     packaging {
         resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" }
     }
