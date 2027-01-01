@@ -82,3 +82,23 @@ Condição do Emerson: não deixar nada para trás.
 - O botão de teste de notificação do código antigo não existia na interface (removido da
   gaveta em 2026-12-25); não foi recriado.
 - Build verde só depois de colar o workflow Kotlin, porque o app do GitHub não edita workflows.
+
+## Segunda auditoria (2027-01-01)
+- [x] Busca, filtro e rolagem do início sobrevivem a editar, histórico e configurações
+- [x] Abertura conta 1,4 s do abrir do app; importar sem nomeUsuario não reabre a primeira vez
+- [x] Aviso de permissão não cobre aviso de importação e aparece uma vez por abertura
+- [x] Voltar fecha o teclado antes de trocar de tela, como no antigo
+- [x] Toque na notificação volta para o início mesmo com o app aberto
+- [x] Botões customizados acionáveis por TalkBack; papéis de botão nos clicáveis
+- [x] Campos de uma linha de verdade, maiúscula inicial e Enter concluindo
+- [x] Configuração inválida mostra o valor que ficou salvo; dia com no máximo 2 dígitos
+- [x] Curso e mês de início selecionados destacados, mês fora da faixa continua na lista
+- [x] Gaveta fechando não aceita toque; largura 86% até 320 dp como no antigo
+- [x] Telas centradas até 560 dp; abertura 78% até 300 dp; isotipo da primeira vez em 76 dp
+- [x] Backup sobrescreve o arquivo existente sem gerar cópia "(1)"
+- [x] Compartilhar e importar sem seletor mostram aviso em vez de quebrar
+- [x] Pago vazio não conta como pago no selo, resumo, histórico e avisos
+- [x] Importação estrita: aluno sem nome ou WhatsApp, valor negativo e dia fora de 1 a 31 recusam o arquivo
+- [x] Valor "150.50" lê 150,50 e "1.500" continua milhar; mensagem com milhar formatado
+- [x] Arquivo de dados ilegível ganha cópia corrompida antes de qualquer gravação nova
+- [x] Reagendamento de avisos agrupado em 600 ms como no Cordova
