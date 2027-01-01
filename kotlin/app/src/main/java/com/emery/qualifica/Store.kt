@@ -18,12 +18,27 @@ fun arquivoDados(ctx: Context): File = File(ctx.filesDir, ARQUIVO)
 fun carregarDados(ctx: Context): Dados? {
     val f = arquivoDados(ctx)
     if (!f.exists()) return null
-    return try {
+    val dados = try {
         dadosDeJson(f.readText())
     } catch (e: Exception) {
         null
     }
+    if (dados == null) {
+        // Arquivo ilegivel nao some em silencio: guarda copia antes de
+        // qualquer migracao ou gravacao nova passar por cima dele.
+        runCatching {
+            f.copyTo(
+                File(ctx.filesDir, "qualifica-dados.corrompido.json"),
+                overwrite = true,
+            )
+        }
+    }
+    return dados
 }
+
+private val handlerAvisos =
+    android.os.Handler(android.os.Looper.getMainLooper())
+private var reagendamentoPendente: Runnable? = null
 
 fun gravarDados(ctx: Context, dados: Dados) {
     val f = arquivoDados(ctx)
@@ -33,7 +48,12 @@ fun gravarDados(ctx: Context, dados: Dados) {
         tmp.copyTo(f, overwrite = true)
         tmp.delete()
     }
-    agendarAvisos(ctx, dados)
+    // Reagendar cancela e recria todos os alarmes; agrupar gravacoes
+    // seguidas em 600 ms, como o Cordova fazia, evita travar a tela.
+    reagendamentoPendente?.let { handlerAvisos.removeCallbacks(it) }
+    val tarefa = Runnable { agendarAvisos(ctx, dados) }
+    reagendamentoPendente = tarefa
+    handlerAvisos.postDelayed(tarefa, 600)
 }
 
 // Le o localStorage antigo. Chama aoMigrar com os dados ou null. Nao apaga

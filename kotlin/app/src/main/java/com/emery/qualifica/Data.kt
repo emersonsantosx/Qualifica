@@ -50,8 +50,18 @@ fun chaveMes(mes: YearMonth): String =
 
 fun chaveMes(data: LocalDate): String = chaveMes(YearMonth.from(data))
 
-fun parseValor(v: String): Double =
-    v.replace(".", "").replace(",", ".").toDoubleOrNull() ?: 0.0
+fun parseValor(v: String): Double {
+    val texto = v.trim().replace(" ", "")
+    // "1.500,00" usa ponto de milhar; "150.50" usa ponto decimal.
+    // Sem virgula, ponto seguido de 3 digitos continua milhar, como antes.
+    val normalizado = when {
+        texto.contains(",") -> texto.replace(".", "").replace(",", ".")
+        texto.count { it == '.' } == 1 &&
+            texto.substringAfter('.').length in 1..2 -> texto
+        else -> texto.replace(".", "")
+    }
+    return normalizado.toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
+}
 
 fun valorDoAluno(dados: Dados, a: Aluno): Double =
     dados.valores[a.curso] ?: dados.valores[CURSO_BASICA] ?: 0.0
@@ -83,7 +93,7 @@ fun status(a: Aluno, hoje: LocalDate = LocalDate.now()): Status {
             naoComecou = true,
         )
     }
-    if (a.pagos.containsKey(chaveMes(hoje))) return Status(TipoStatus.OK, "PAGO")
+    if (!a.pagos[chaveMes(hoje)].isNullOrEmpty()) return Status(TipoStatus.OK, "PAGO")
     val venc = dataVencimento(a, YearMonth.from(hoje))
     val dias = ChronoUnit.DAYS.between(hoje, venc)
     return when {
@@ -123,7 +133,7 @@ fun mensagemCobranca(dados: Dados, a: Aluno, hoje: LocalDate = LocalDate.now()):
         .replace("{nome}", a.resp.ifEmpty { a.nome })
         .replace(
             "{valor}",
-            String.format(Locale.US, "%.2f", valorDoAluno(dados, a)).replace(".", ","),
+            String.format(PT_BR, "%,.2f", valorDoAluno(dados, a)),
         )
         .replace("{vencimento}", venc)
         .replace("{dias}", kotlin.math.abs(dif).toString())
@@ -139,7 +149,11 @@ fun numeroWhats(whats: String): String {
 
 fun iniciais(nome: String): String =
     nome.split(" ").filter { it.isNotEmpty() }
-        .take(2).joinToString("") { it.first().toString() }.uppercase(PT_BR)
+        .take(2)
+        .joinToString("") { parte ->
+            String(Character.toChars(parte.codePointAt(0)))
+        }
+        .uppercase(PT_BR)
 
 // ---- JSON: mesmo esquema do backup, ida e volta sem perder campo ----
 
@@ -190,18 +204,34 @@ fun dadosDeJson(texto: String): Dados? {
     } catch (e: Exception) {
         return null
     }
+    // Campo presente com tipo errado nao e backup nosso: importar assim
+    // apagaria os alunos atuais trocando por dados vazios ou tortos.
+    fun textoDe(obj: JSONObject, chave: String): String? {
+        if (!obj.has(chave) || obj.isNull(chave)) return ""
+        return obj.opt(chave) as? String
+    }
+    fun numeroDe(obj: JSONObject, chave: String): Double? {
+        if (!obj.has(chave) || obj.isNull(chave)) return null
+        val v = obj.opt(chave) as? Number ?: return null
+        return v.toDouble().takeIf { it.isFinite() && it >= 0 }
+    }
     val d = Dados()
     if (o.has("nomeUsuario") && !o.isNull("nomeUsuario")) {
-        d.nomeUsuario = o.optString("nomeUsuario").ifEmpty { null }
+        val nome = o.opt("nomeUsuario") as? String ?: return null
+        d.nomeUsuario = nome.ifEmpty { null }
     }
-    val valorAntigo = if (o.has("valor")) o.optDouble("valor", 0.0) else 0.0
+    val valorAntigo = if (o.has("valor") && !o.isNull("valor")) {
+        numeroDe(o, "valor") ?: return null
+    } else {
+        0.0
+    }
     if (o.has("valores") && !o.isNull("valores")) {
         val v = o.optJSONObject("valores") ?: return null
         d.valores.clear()
         val chaves = v.keys()
         while (chaves.hasNext()) {
             val k = chaves.next()
-            d.valores[k] = v.optDouble(k, 0.0)
+            d.valores[k] = numeroDe(v, k) ?: return null
         }
         if (!d.valores.containsKey(CURSO_BASICA)) {
             d.valores[CURSO_BASICA] = if (valorAntigo > 0) valorAntigo else 150.0
@@ -215,33 +245,56 @@ fun dadosDeJson(texto: String): Dados? {
     }
     if (o.has("msgs") && !o.isNull("msgs")) {
         val m = o.optJSONObject("msgs") ?: return null
-        d.msgAntes = m.optString("antes", MSG_ANTES_PADRAO)
-        d.msgHoje = m.optString("hoje", MSG_HOJE_PADRAO)
-        d.msgDepois = m.optString("depois", MSG_DEPOIS_PADRAO)
+        d.msgAntes = textoDe(m, "antes") ?: return null
+        if (!m.has("antes") || m.isNull("antes")) d.msgAntes = MSG_ANTES_PADRAO
+        d.msgHoje = textoDe(m, "hoje") ?: return null
+        if (!m.has("hoje") || m.isNull("hoje")) d.msgHoje = MSG_HOJE_PADRAO
+        d.msgDepois = textoDe(m, "depois") ?: return null
+        if (!m.has("depois") || m.isNull("depois")) d.msgDepois = MSG_DEPOIS_PADRAO
     }
     for (i in 0 until arr.length()) {
         val aj = arr.optJSONObject(i) ?: return null
-        val pagos = mutableMapOf<String, String>()
-        val pj = aj.optJSONObject("pagos")
-        if (pj != null) {
-            val chaves = pj.keys()
-            while (chaves.hasNext()) {
-                val k = chaves.next()
-                pagos[k] = pj.optString(k)
-            }
-        }
-        val inicioLido = aj.optString("inicio")
+        val nome = textoDe(aj, "nome") ?: return null
+        val resp = textoDe(aj, "resp") ?: return null
+        val whats = textoDe(aj, "whats") ?: return null
+        val cursoLido = textoDe(aj, "curso") ?: return null
+        val inicioLido = textoDe(aj, "inicio") ?: return null
+        if (nome.isBlank() || whats.filter { it.isDigit() }.length < 10) return null
         if (inicioLido.isNotEmpty() &&
             runCatching { YearMonth.parse(inicioLido) }.isFailure
         ) return null
-        if (aj.has("pagos") && !aj.isNull("pagos") && pj == null) return null
+        val dia = when (val bruto = aj.opt("dia")) {
+            null, JSONObject.NULL -> 10
+            is Number -> {
+                val valor = bruto.toDouble()
+                if (valor % 1.0 != 0.0 || valor !in 1.0..31.0) return null
+                valor.toInt()
+            }
+            is String -> bruto.toIntOrNull()?.takeIf { it in 1..31 } ?: return null
+            else -> return null
+        }
+        val pagos = mutableMapOf<String, String>()
+        if (aj.has("pagos") && !aj.isNull("pagos")) {
+            val pj = aj.optJSONObject("pagos") ?: return null
+            val chaves = pj.keys()
+            while (chaves.hasNext()) {
+                val k = chaves.next()
+                val quando = pj.opt(k) as? String ?: return null
+                // Entrada vazia ou de mes ilegivel nao marca pago.
+                if (quando.isNotEmpty() &&
+                    runCatching { YearMonth.parse(k) }.isSuccess
+                ) {
+                    pagos[k] = quando
+                }
+            }
+        }
         d.alunos.add(
             Aluno(
-                nome = aj.optString("nome"),
-                resp = aj.optString("resp"),
-                whats = aj.optString("whats"),
-                curso = aj.optString("curso", CURSO_BASICA),
-                dia = aj.optInt("dia", 10).coerceIn(1, 31),
+                nome = nome,
+                resp = resp,
+                whats = whats,
+                curso = cursoLido.ifEmpty { CURSO_BASICA },
+                dia = dia,
                 inicio = inicioLido,
                 pagos = pagos,
             ),
@@ -272,7 +325,7 @@ fun resumoMes(dados: Dados, hoje: LocalDate = LocalDate.now()): ResumoMes {
     val pendente = ativos.filter { it.second.tipo != TipoStatus.OK }
         .sumOf { valorDoAluno(dados, it.first) }
     val chaveAnt = chaveMes(YearMonth.from(hoje).minusMonths(1))
-    val pagosAnt = dados.alunos.filter { it.pagos.containsKey(chaveAnt) }
+    val pagosAnt = dados.alunos.filter { !it.pagos[chaveAnt].isNullOrEmpty() }
         .sumOf { valorDoAluno(dados, it) }
     val comparativo = if (pagosAnt > 0) {
         val pct = Math.round((recebido - pagosAnt) / pagosAnt * 100)

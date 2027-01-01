@@ -166,6 +166,61 @@ class QualificaTest {
     fun valorCampo() {
         assertEquals(150.0, parseValor("150"), 0.001)
         assertEquals(150.5, parseValor("150,50"), 0.001)
+        assertEquals(150.5, parseValor("150.50"), 0.001)
+        assertEquals(1500.0, parseValor("1.500"), 0.001)
+        assertEquals(1500.0, parseValor("1.500,00"), 0.001)
         assertEquals(0.0, parseValor("abc"), 0.001)
+    }
+
+    @Test
+    fun pagoVazioNaoConta() {
+        val a = aluno(5, pagos = mutableMapOf("2027-01" to ""))
+        assertEquals("2 DIAS DE ATRASO", status(a, LocalDate.of(2027, 1, 7)).texto)
+        val d = Dados()
+        d.alunos.add(a)
+        assertEquals(0, resumoMes(d, LocalDate.of(2027, 1, 7)).pagos)
+        assertTrue(
+            avisosPara(d, LocalDateTime.of(2027, 1, 1, 0, 0))
+                .any { it.quando.monthValue == 1 },
+        )
+        val lido = dadosDeJson(
+            """{"alunos":[{"nome":"Ana","whats":"91999999999","dia":5,"pagos":{"2027-01":"","mes-torto":"x"}}]}""",
+        )!!
+        assertTrue(lido.alunos[0].pagos.isEmpty())
+    }
+
+    @Test
+    fun importacaoEstritaNaoApagaAlunos() {
+        assertNull(dadosDeJson("""{"alunos":[{}]}"""))
+        assertNull(
+            dadosDeJson(
+                """{"alunos":[{"nome":"Ana","whats":"123","dia":5}]}""",
+            ),
+        )
+        assertNull(
+            dadosDeJson(
+                """{"valores":{"Informática Básica":-10},"alunos":[]}""",
+            ),
+        )
+        assertNull(
+            dadosDeJson(
+                """{"alunos":[{"nome":"Ana","whats":"91999999999","dia":40}]}""",
+            ),
+        )
+        assertNull(
+            dadosDeJson(
+                """{"nomeUsuario":123,"alunos":[]}""",
+            ),
+        )
+    }
+
+    @Test
+    fun mensagemValorComMilhar() {
+        val d = Dados()
+        d.valores[CURSO_BASICA] = 1500.0
+        assertTrue(
+            mensagemCobranca(d, aluno(10), LocalDate.of(2027, 1, 7))
+                .contains("R$ 1.500,00"),
+        )
     }
 }
