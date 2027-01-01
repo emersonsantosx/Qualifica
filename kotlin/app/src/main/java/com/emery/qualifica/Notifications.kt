@@ -62,7 +62,7 @@ data class Aviso(
 // para a chave voltar igual das preferencias. Nome e curso comuns
 // nao mudam, entao o registro de ja avisado continua valendo.
 private fun escaparParteChave(texto: String): String =
-    semSurrogateSolto(texto.trim())
+    semSurrogateSolto(apararTexto(texto))
         .replace("%", "%25")
         .replace("|", "%7C")
         .replace("\n", "%0A")
@@ -120,7 +120,10 @@ fun tituloTextoAviso(
     vencimento: LocalDate,
     hoje: LocalDate,
 ): Pair<String, String> {
-    val data = "%02d/%02d".format(vencimento.dayOfMonth, vencimento.monthValue)
+    val data = String.format(
+        java.util.Locale.US, "%02d/%02d",
+        vencimento.dayOfMonth, vencimento.monthValue,
+    )
     val dias = ChronoUnit.DAYS.between(hoje, vencimento)
     return when {
         dias > 1 -> "Mensalidade vence em $dias dias" to
@@ -533,6 +536,16 @@ fun agendarAvisos(ctx: Context, dados: Dados) {
     // gravada faz a proxima abertura ou o boot tentar de novo.
     synchronized(travaDados) {
      try {
+        // Sem permissao de notificacao (ou canal bloqueado),
+        // reagendar centenas de alarmes e trabalho que o sistema
+        // descarta em silencio: mantem a renovacao viva e a
+        // pendencia gravada, e quem concede a permissao e volta
+        // ao aplicativo reagenda tudo de uma vez.
+        if (!notificacoesPermitidas(ctx)) {
+            if (dados.alunos.isNotEmpty()) agendarRenovacao(ctx)
+            marcarReagendamentoPendente(ctx)
+            return
+        }
         criarCanalAvisos(ctx)
         val am = ctx.getSystemService(AlarmManager::class.java) ?: return
         val novos = selecionarAvisosParaAgendar(avisosPara(dados))

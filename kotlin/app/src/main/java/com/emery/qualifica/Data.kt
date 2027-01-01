@@ -54,8 +54,10 @@ const val MAX_MSG = 1000
 const val MAX_PAGOS_POR_ALUNO = 600
 const val MAX_VALOR = 100000.0
 
+// Locale fixo: com o idioma do aparelho em arabe, "%04d" saia com
+// digito arabe e a chave do mes nao casava com nada gravado.
 fun chaveMes(mes: YearMonth): String =
-    "%04d-%02d".format(mes.year, mes.monthValue)
+    String.format(Locale.US, "%04d-%02d", mes.year, mes.monthValue)
 
 fun chaveMes(data: LocalDate): String = chaveMes(YearMonth.from(data))
 
@@ -155,7 +157,9 @@ data class Status(
     val naoComecou: Boolean = false,
 )
 
-private val PT_BR = Locale("pt", "BR")
+// Compartilhado com a tela: mes e caixa alta sempre em pt-BR,
+// nao no idioma do aparelho (turco quebra "AVISO" e o filtro).
+val PT_BR: Locale = Locale("pt", "BR")
 
 fun nomeMes(mes: YearMonth): String =
     mes.format(DateTimeFormatter.ofPattern("MMMM", PT_BR))
@@ -205,7 +209,10 @@ fun mensagemCobranca(dados: Dados, a: Aluno, hoje: LocalDate = LocalDate.now()):
     val mesRef =
         if (inicio != null && YearMonth.from(hoje) < inicio) inicio
         else YearMonth.from(hoje)
-    val venc = "%02d/%02d".format(dataVencimento(a, mesRef).dayOfMonth, mesRef.monthValue)
+    val venc = String.format(
+        Locale.US, "%02d/%02d",
+        dataVencimento(a, mesRef).dayOfMonth, mesRef.monthValue,
+    )
     val dif = ChronoUnit.DAYS.between(hoje, dataVencimento(a, mesRef))
     val modelo = when {
         dif > 0 -> dados.msgAntes
@@ -225,7 +232,7 @@ fun mensagemCobranca(dados: Dados, a: Aluno, hoje: LocalDate = LocalDate.now()):
     // Substituicao em uma passagem so: texto vindo do cadastro que
     // contenha "{valor}" ou "{dias}" nao e substituido de novo.
     val substituicoes = mapOf(
-        "nome" to a.resp.trim().ifEmpty { a.nome.trim() },
+        "nome" to apararTexto(a.resp).ifEmpty { apararTexto(a.nome) },
         "valor" to String.format(PT_BR, "%,.2f", valorDoAluno(dados, a)),
         "vencimento" to venc,
         "dias" to kotlin.math.abs(dif).toString(),
@@ -278,6 +285,47 @@ fun iniciais(nome: String): String =
             String(Character.toChars(parte.codePointAt(0)))
         }
         .uppercase(PT_BR)
+
+// Aparo de verdade: espaco inquebravel e o marcador de ordem de
+// bytes colados de outro aplicativo nao sao espaco para o trim
+// comum e ficavam grudados no nome, no curso e no responsavel.
+fun apararTexto(texto: String): String =
+    texto.trim { it.isWhitespace() || it == '\u00A0' ||
+        it == '\u202F' || it == '\uFEFF' }
+
+// Apara sem partir emoji no limite: metade de par substituto,
+// sequencia com juntador (familia, profissao), bandeira, tom de
+// pele ou acento combinante cortados no meio viram caractere
+// quebrado na tela e no arquivo. Corta antes do desenho inteiro.
+fun cortarTextoSeguro(texto: String, maximo: Int): String {
+    if (maximo <= 0) return ""
+    if (texto.length <= maximo) return texto
+    var fim = maximo
+    while (fim > 0) {
+        val ultimo = texto[fim - 1]
+        val proximo = texto.getOrNull(fim)
+        val parteDesenho = ultimo.isHighSurrogate() ||
+            ultimo == '\u200D' ||
+            (proximo != null && (
+                proximo.isLowSurrogate() ||
+                    proximo == '\u200D' ||
+                    Character.getType(proximo) in setOf(
+                        Character.NON_SPACING_MARK.toInt(),
+                        Character.ENCLOSING_MARK.toInt(),
+                        Character.COMBINING_SPACING_MARK.toInt(),
+                    ) ||
+                    proximo.code in 0xFE00..0xFE0F ||
+                    (fim + 1 < texto.length &&
+                        Character.codePointAt(texto, fim) in
+                        0x1F3FB..0x1F3FF)
+                ))
+        if (!parteDesenho) break
+        fim -= Character.charCount(
+            Character.codePointBefore(texto, fim),
+        )
+    }
+    return texto.substring(0, fim)
+}
 
 // ---- JSON: mesmo esquema do backup, ida e volta sem perder campo ----
 
@@ -403,7 +451,7 @@ fun dadosDeJson(texto: String): Dados? {
     if (o.has("nomeUsuario") && !o.isNull("nomeUsuario")) {
         val nome = o.opt("nomeUsuario") as? String ?: return null
         if (nome.length > MAX_NOME) return null
-        d.nomeUsuario = nome.trim().ifEmpty { null }
+        d.nomeUsuario = apararTexto(nome).ifEmpty { null }
     }
     val valorAntigo = if (o.has("valor") && !o.isNull("valor")) {
         numeroDe(o, "valor") ?: return null
@@ -500,10 +548,10 @@ fun dadosDeJson(texto: String): Dados? {
         }
         d.alunos.add(
             Aluno(
-                nome = nome.trim(),
-                resp = resp.trim(),
-                whats = whats.trim(),
-                curso = cursoLido.trim().ifEmpty { CURSO_BASICA },
+                nome = apararTexto(nome),
+                resp = apararTexto(resp),
+                whats = apararTexto(whats),
+                curso = apararTexto(cursoLido).ifEmpty { CURSO_BASICA },
                 dia = dia,
                 inicio = inicioLimpo,
                 pagos = pagos,
@@ -515,19 +563,8 @@ fun dadosDeJson(texto: String): Dados? {
 
 data class ResultadoMigracao(val dados: Dados, val descartados: Int)
 
-// Apara sem partir um par substituto (emoji) no limite: metade de
-// emoji gravada no arquivo viraria caractere quebrado na leitura.
-private fun cortarSemQuebrarPar(texto: String, maximo: Int): String {
-    if (texto.length <= maximo) return texto
-    val cortado = texto.substring(0, maximo)
-    return if (cortado.isNotEmpty() &&
-        cortado.last().isHighSurrogate()
-    ) {
-        cortado.dropLast(1)
-    } else {
-        cortado
-    }
-}
+private fun cortarSemQuebrarPar(texto: String, maximo: Int): String =
+    cortarTextoSeguro(texto, maximo)
 
 // Leitura tolerante so para a migracao do Cordova: um cadastro antigo
 // fora do padrao nao pode bloquear todos os outros. Importa o que der,
@@ -546,7 +583,7 @@ fun dadosDeJsonTolerante(texto: String): ResultadoMigracao? {
     val arr = o.optJSONArray("alunos") ?: return null
     val d = Dados()
     d.nomeUsuario = (o.opt("nomeUsuario") as? String)
-        ?.trim()?.let { cortarSemQuebrarPar(it, MAX_NOME) }
+        ?.let { cortarSemQuebrarPar(apararTexto(it), MAX_NOME) }
         ?.ifEmpty { null }
     val valorAntigo = (o.opt("valor") as? Number)?.toDouble()
         ?.takeIf { it.isFinite() && it > 0 && it <= MAX_VALOR }
@@ -572,10 +609,10 @@ fun dadosDeJsonTolerante(texto: String): ResultadoMigracao? {
     for (i in 0 until minOf(arr.length(), MAX_ALUNOS)) {
         val aj = arr.optJSONObject(i)
         val nome = cortarSemQuebrarPar(
-            (aj?.opt("nome") as? String)?.trim().orEmpty(),
+            apararTexto((aj?.opt("nome") as? String).orEmpty()),
             MAX_NOME,
         )
-        val whatsBruto = (aj?.opt("whats") as? String)?.trim().orEmpty()
+        val whatsBruto = apararTexto((aj?.opt("whats") as? String).orEmpty())
         // Numero valido mas com formatacao longa demais guarda so os
         // digitos nacionais, sem cortar numero de ninguem.
         val whats = if (whatsBruto.length <= 32) {
@@ -609,12 +646,12 @@ fun dadosDeJsonTolerante(texto: String): ResultadoMigracao? {
             Aluno(
                 nome = nome,
                 resp = cortarSemQuebrarPar(
-                    (aj.opt("resp") as? String)?.trim().orEmpty(),
+                    apararTexto((aj.opt("resp") as? String).orEmpty()),
                     MAX_NOME,
                 ),
                 whats = whats,
                 curso = cortarSemQuebrarPar(
-                    (aj.opt("curso") as? String)?.trim().orEmpty(),
+                    apararTexto((aj.opt("curso") as? String).orEmpty()),
                     MAX_CURSO,
                 ).ifEmpty { CURSO_BASICA },
                 // Dia 0 ou ausente vira 10, como o formulario e o
@@ -638,9 +675,9 @@ fun dadosDeJsonTolerante(texto: String): ResultadoMigracao? {
 // vencem; pagos do mesmo aluno entram em uniao por mes.
 fun mesclarAlunosAntigos(principal: Dados, reserva: Dados): Dados {
     fun chave(a: Aluno) = listOf(
-        a.nome.trim().lowercase(PT_BR),
+        apararTexto(a.nome).lowercase(PT_BR),
         digitosWhats(a.whats) ?: digitosNormalizados(a.whats),
-        a.dia.toString(), a.curso.trim(), a.inicio,
+        a.dia.toString(), apararTexto(a.curso), a.inicio,
     ).joinToString("|")
     val porChave = principal.alunos.associateBy { chave(it) }
     for (a in reserva.alunos) {
@@ -664,6 +701,81 @@ fun mesclarAlunosAntigos(principal: Dados, reserva: Dados): Dados {
     return principal
 }
 
+// Pago so conta do mes de inicio em diante, a mesma regra no
+// resumo, no historico e no comparativo: pagamento importado de
+// quem ainda nao comecou nao entra num e some no outro.
+fun pagoContaNoMes(a: Aluno, mes: YearMonth): Boolean {
+    val inicio = mesInicio(a)
+    if (inicio != null && mes < inicio) return false
+    return pagoNoMes(a, chaveMes(mes))
+}
+
+// Poda do teto de pagos sem apagar o pagamento recem-marcado:
+// com meses futuros importados, o mes atual era o menor da lista
+// e a poda antiga removia justamente o Recebi que acabou de
+// entrar. Sai o mais antigo que nao e o preservado.
+fun podarPagos(
+    a: Aluno,
+    preservarChave: String,
+    maximo: Int = MAX_PAGOS_POR_ALUNO,
+) {
+    while (a.pagos.size > maximo) {
+        val sair = a.pagos.keys
+            .filter { it != preservarChave }.minOrNull() ?: break
+        a.pagos.remove(sair)
+    }
+}
+
+// Os "antigos" da recuperacao ja sao os alunos adotados: todo
+// cadastro antigo ja esta nos atuais, com os pagos dele dentro
+// dos pagos atuais. Nesse caso nao ha nada novo para avisar nem
+// busca para encerrar; a leitura principal pode ainda falhar e
+// ter aluno que nao veio.
+fun antigosJaAdotados(atuais: Dados, antigos: Dados): Boolean {
+    if (antigos.alunos.isEmpty() || atuais.alunos.isEmpty()) {
+        return false
+    }
+    fun chave(a: Aluno) = listOf(
+        apararTexto(a.nome).lowercase(PT_BR),
+        digitosWhats(a.whats) ?: digitosNormalizados(a.whats),
+        a.dia.toString(), apararTexto(a.curso), a.inicio,
+    ).joinToString("|")
+    val porChave = atuais.alunos.groupBy { chave(it) }
+    return antigos.alunos.all { antigo ->
+        porChave[chave(antigo)].orEmpty().any { atual ->
+            antigo.pagos.keys.all { mes ->
+                pagoNoMes(atual, mes)
+            }
+        }
+    }
+}
+
+// Valor no campo das configuracoes sem arredondar o importado:
+// "%.2f" transformava 150,005 em 150,01 e salvar sem tocar no
+// campo mudava a mensalidade. Mostra os centavos que existem,
+// sem zeros sobrando no fim.
+fun formatarValorCampo(v: Double): String {
+    if (!v.isFinite()) return "0"
+    return java.math.BigDecimal.valueOf(v)
+        .stripTrailingZeros().toPlainString().replace(".", ",")
+}
+
+// Dia do vencimento do mes de referencia (o de inicio, se ainda
+// nao comecou), ja limitado ao mes curto: subtitulo dia 31 em
+// fevereiro dizia 31 com vencimento real dia 28.
+fun diaVencimentoReferencia(
+    a: Aluno,
+    hoje: LocalDate = LocalDate.now(),
+): Int {
+    val inicio = mesInicio(a)
+    val mesRef = if (inicio != null && YearMonth.from(hoje) < inicio) {
+        inicio
+    } else {
+        YearMonth.from(hoje)
+    }
+    return dataVencimento(a, mesRef).dayOfMonth
+}
+
 // Resumo do mes igual ao cartao do inicio: recebido, esperado, pendente,
 // comparativo com o mes passado e contagens, sem contar quem nao comecou.
 data class ResumoMes(
@@ -680,13 +792,16 @@ data class ResumoMes(
 fun resumoMes(dados: Dados, hoje: LocalDate = LocalDate.now()): ResumoMes {
     val itens = dados.alunos.map { it to status(it, hoje) }
     val ativos = itens.filter { !it.second.naoComecou }
-    val recebido = itens.filter { it.second.tipo == TipoStatus.OK }
-        .sumOf { valorDoAluno(dados, it.first) }
+    val recebido = dados.alunos
+        .filter { pagoContaNoMes(it, YearMonth.from(hoje)) }
+        .sumOf { valorDoAluno(dados, it) }
     val esperado = ativos.sumOf { valorDoAluno(dados, it.first) }
     val pendente = ativos.filter { it.second.tipo != TipoStatus.OK }
         .sumOf { valorDoAluno(dados, it.first) }
-    val chaveAnt = chaveMes(YearMonth.from(hoje).minusMonths(1))
-    val pagosAnt = dados.alunos.filter { pagoNoMes(it, chaveAnt) }
+    val pagosAnt = dados.alunos
+        .filter {
+            pagoContaNoMes(it, YearMonth.from(hoje).minusMonths(1))
+        }
         .sumOf { valorDoAluno(dados, it) }
     val comparativo = if (pagosAnt > 0) {
         val pct = Math.round((recebido - pagosAnt) / pagosAnt * 100)
@@ -698,7 +813,9 @@ fun resumoMes(dados: Dados, hoje: LocalDate = LocalDate.now()): ResumoMes {
         recebido = recebido,
         esperado = esperado,
         pendente = pendente,
-        pagos = itens.count { it.second.tipo == TipoStatus.OK },
+        pagos = dados.alunos.count {
+            pagoContaNoMes(it, YearMonth.from(hoje))
+        },
         ativos = ativos.size,
         atrasados = itens.count { it.second.tipo == TipoStatus.ATRASO },
         vencemEm3Dias = itens.count {

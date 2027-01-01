@@ -1031,4 +1031,139 @@ class QualificaTest {
         )
         assertEquals(1, dadosDeJson(json)?.alunos?.size)
     }
+
+    @Test
+    fun podaNaoApagaPagamentoRecemMarcado() {
+        // Meses futuros importados enchem o teto: o mes atual e o
+        // menor da lista e a poda antiga apagava o Recebi novo.
+        val a = aluno()
+        for (i in 0 until MAX_PAGOS_POR_ALUNO) {
+            val mes = YearMonth.of(2027, 2).plusMonths(i.toLong())
+            a.pagos[chaveMes(mes)] = "2027-01-05T12:00:00Z"
+        }
+        a.pagos["2027-01"] = "2027-01-05T12:00:00Z"
+        podarPagos(a, "2027-01")
+        assertEquals(MAX_PAGOS_POR_ALUNO, a.pagos.size)
+        assertTrue(pagoNoMes(a, "2027-01"))
+        assertFalse(pagoNoMes(a, "2027-02"))
+    }
+
+    @Test
+    fun antigosJaAdotadosNaoSaoNovidade() {
+        val atuais = Dados()
+        atuais.alunos.add(aluno(pagos = mutableMapOf(
+            "2026-12" to "2026-12-05T12:00:00Z",
+            "2027-01" to "2027-01-05T12:00:00Z",
+        )))
+        val mesmos = Dados()
+        mesmos.alunos.add(aluno(pagos = mutableMapOf(
+            "2026-12" to "2026-12-05T12:00:00Z",
+        )))
+        assertTrue(antigosJaAdotados(atuais, mesmos))
+        val comNovo = Dados()
+        comNovo.alunos.add(
+            Aluno("Beto", "", "91988887777", CURSO_BASICA, 10, "2026-12"),
+        )
+        assertFalse(antigosJaAdotados(atuais, comNovo))
+        val pagoQueFalta = Dados()
+        pagoQueFalta.alunos.add(aluno(pagos = mutableMapOf(
+            "2027-02" to "2027-02-05T12:00:00Z",
+        )))
+        assertFalse(antigosJaAdotados(atuais, pagoQueFalta))
+    }
+
+    @Test
+    fun pagoDeQuemNaoComecouNaoContaEmLugarNenhum() {
+        // Resumo, comparativo e historico com a mesma regra.
+        val a = aluno(10, inicio = "2027-03", pagos = mutableMapOf(
+            "2026-12" to "2026-12-05T12:00:00Z",
+            "2027-01" to "2027-01-05T12:00:00Z",
+        ))
+        assertFalse(pagoContaNoMes(a, YearMonth.of(2027, 1)))
+        assertFalse(pagoContaNoMes(a, YearMonth.of(2026, 12)))
+        val d = Dados()
+        d.alunos.add(a)
+        val r = resumoMes(d, LocalDate.of(2027, 1, 20))
+        assertEquals(0.0, r.recebido, 0.001)
+        assertEquals(0, r.pagos)
+        assertEquals("sem dados", r.comparativo)
+    }
+
+    @Test
+    fun valorImportadoNaoArredondaAoSalvar() {
+        assertEquals("150,005", formatarValorCampo(150.005))
+        assertEquals(150.005, parseValor(formatarValorCampo(150.005)), 0.0001)
+        assertEquals("150,5", formatarValorCampo(150.5))
+        assertEquals("150", formatarValorCampo(150.0))
+        assertEquals("0,1", formatarValorCampo(0.1))
+    }
+
+    @Test
+    fun aparoSeguroNaoParteEmojiNemDeixaEspacoColado() {
+        assertEquals("Ana", apararTexto("\u00A0Ana\u202F"))
+        val familia = "Ana \uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67"
+        val cortado = cortarTextoSeguro(familia, 6)
+        assertEquals("Ana ", cortado)
+        assertEquals(
+            "Ana",
+            cortarTextoSeguro("Ana\uD83D\uDE00", 4),
+        )
+        assertEquals(
+            "Ana \uD83D\uDE00",
+            cortarTextoSeguro("Ana \uD83D\uDE00", 6),
+        )
+    }
+
+    @Test
+    fun subtituloDia31EmFevereiroMostra28() {
+        assertEquals(
+            28,
+            diaVencimentoReferencia(
+                aluno(31), LocalDate.of(2027, 2, 10),
+            ),
+        )
+        assertEquals(
+            31,
+            diaVencimentoReferencia(
+                aluno(31, inicio = "2027-03"),
+                LocalDate.of(2027, 2, 10),
+            ),
+        )
+    }
+
+    @Test
+    fun chaveMesNaoDependeDoIdiomaDoAparelho() {
+        val antes = java.util.Locale.getDefault()
+        try {
+            java.util.Locale.setDefault(
+                java.util.Locale("ar", "EG"),
+            )
+            assertEquals(
+                "2027-01", chaveMes(YearMonth.of(2027, 1)),
+            )
+        } finally {
+            java.util.Locale.setDefault(antes)
+        }
+    }
+
+    @Test
+    fun copiaCorrompidaSoRegravaSeMudou() {
+        val pasta = java.nio.file.Files.createTempDirectory(
+            "qualifica-teste",
+        ).toFile()
+        try {
+            val origem = java.io.File(pasta, "dados.json")
+            val copia = java.io.File(pasta, "copia.json")
+            origem.writeText("{quebrado")
+            copia.writeText("{quebrado")
+            assertTrue(arquivosIguais(origem, copia))
+            copia.writeText("{outro")
+            assertFalse(arquivosIguais(origem, copia))
+            assertFalse(
+                arquivosIguais(origem, java.io.File(pasta, "falta")),
+            )
+        } finally {
+            pasta.deleteRecursively()
+        }
+    }
 }

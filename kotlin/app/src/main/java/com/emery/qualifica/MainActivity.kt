@@ -182,6 +182,8 @@ import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 // Identidade do Emerson: azul, azul-marinho, verde-azulado, branco e
@@ -562,6 +564,18 @@ fun AppQualifica(
     // (disco cheio, teto) volta para ele, memoria e disco nao
     // divergem mostrando PAGO que some ao fechar.
     var ultimoGravadoJson by remember { mutableStateOf<String?>(null) }
+    // Fila unica de gravacao fora da thread da tela: gravar,
+    // importar e exportar esperam a fila em vez de uma escrita
+    // atrasada passar por cima do backup recem-importado.
+    val filaGravacao = remember { Mutex() }
+    var gravacoesPendentes by remember { mutableIntStateOf(0) }
+    var geracaoGravacao by remember { mutableIntStateOf(0) }
+    // Estado da permissao no ultimo retorno: voltar ao aplicativo
+    // sem nada mudar nao reagenda centenas de alarmes de novo.
+    var permissaoNotifAnterior by remember {
+        mutableStateOf<Boolean?>(null)
+    }
+    var exatoAnterior by remember { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(dados) {
         ultimoGravadoJson = dados?.let { dadosParaJson(it) }
     }
@@ -689,34 +703,72 @@ fun AppQualifica(
         editandoNome = true
     }
 
-    // Gravar nunca derruba o app: falha vira cartao e o retorno
-    // falso impede o chamador de anunciar sucesso por cima.
-    // Gravar com migracao pendente nao a encerra: o arquivo criado
-    // na sessao nao prova que a leitura antiga foi feita.
-    fun gravar(imediato: Boolean = false): Boolean {
+    // Gravar nunca derruba o app e nao roda na thread da tela:
+    // retrato serializado na hora, escrita em IO na fila unica,
+    // sucesso so anunciado no retorno. Falha vira cartao e
+    // restaura o ultimo estado do disco, se nenhuma gravacao
+    // mais nova entrou depois. Gravar com migracao pendente nao
+    // a encerra: o arquivo criado na sessao nao prova que a
+    // leitura antiga foi feita.
+    suspend fun aguardarGravacoes() {
+        while (gravacoesPendentes > 0) delay(50)
+    }
+
+    fun gravar(
+        imediato: Boolean = false,
+        aoSucesso: (() -> Unit)? = null,
+    ): Boolean {
         val d = dados ?: return false
-        val sucesso = try {
-            gravarDados(ctx, d, imediato)
-            ultimoGravadoJson = dadosParaJson(d)
-            true
-        } catch (e: Exception) {
-            // Restaura o ultimo estado do disco: a mutacao que
-            // falhou nao fica na tela nem entra numa gravacao
-            // posterior bem-sucedida sem o usuario saber.
-            val reserva = ultimoGravadoJson
-                ?: carregarDados(ctx)?.let { dadosParaJson(it) }
-            reserva?.let { dadosDeJson(it) }?.let { dados = it }
-            mostrarAviso(
-                AvisoCartao(
-                    "Não foi possível salvar",
-                    "Não foi possível gravar neste celular. " +
-                        "Confira o espaço livre e tente de novo.",
-                ),
-            )
-            false
-        }
+        val retrato = dadosParaJson(d)
+        val geracao = ++geracaoGravacao
+        gravacoesPendentes++
         versao++
-        return sucesso
+        escopo.launch {
+            try {
+                filaGravacao.withLock {
+                    val sucesso = withContext(Dispatchers.IO) {
+                        try {
+                            val copia = dadosDeJson(retrato)
+                                ?: throw IllegalStateException(
+                                    "dados fora do padrao",
+                                )
+                            gravarDados(ctx, copia, imediato)
+                            true
+                        } catch (e: Exception) {
+                            false
+                        }
+                    }
+                    if (sucesso) {
+                        ultimoGravadoJson = retrato
+                        aoSucesso?.invoke()
+                    } else if (geracao == geracaoGravacao) {
+                        // Restaura o ultimo estado do disco: a
+                        // mutacao que falhou nao fica na tela nem
+                        // entra numa gravacao posterior bem-sucedida
+                        // sem o usuario saber.
+                        val reserva = ultimoGravadoJson
+                            ?: withContext(Dispatchers.IO) {
+                                carregarDados(ctx)
+                                    ?.let { dadosParaJson(it) }
+                            }
+                        reserva?.let { dadosDeJson(it) }
+                            ?.let { dados = it }
+                        versao++
+                        mostrarAviso(
+                            AvisoCartao(
+                                "Não foi possível salvar",
+                                "Não foi possível gravar neste " +
+                                    "celular. Confira o espaço " +
+                                    "livre e tente de novo.",
+                            ),
+                        )
+                    }
+                }
+            } finally {
+                gravacoesPendentes--
+            }
+        }
+        return true
     }
 
     // Trava curta contra toque duplo e contra o segundo toque cair
@@ -776,12 +828,24 @@ fun AppQualifica(
         aviso = null
     }
 
-    // Adota os alunos antigos so se os atuais continuam sem alunos
-    // na hora da resposta; nome atual fica se o antigo nao tem nome.
-    // Retorna false sem sobrescrever nada se ja ha alunos atuais.
-    fun adotarAntigos(antigos: Dados, descartados: Int): Boolean {
+    // Adota os alunos antigos so se os atuais continuam sem
+    // alunos na hora da resposta; nome atual fica se o antigo
+    // nao tem nome. Grava antes de trocar a tela e de anunciar:
+    // "alunos recuperados" sem gravar sumia ao fechar. O retorno
+    // diz se adotou e se a busca pode encerrar; antigo que ja e
+    // o aluno adotado nao avisa nem encerra a busca.
+    fun adotarAntigos(
+        antigos: Dados,
+        descartados: Int,
+        confirmado: Boolean,
+        aoTerminar: (adotou: Boolean, encerrarBusca: Boolean) -> Unit,
+    ) {
         val atuais = dados
         if (atuais != null && atuais.alunos.isNotEmpty()) {
+            if (antigosJaAdotados(atuais, antigos)) {
+                aoTerminar(false, false)
+                return
+            }
             mostrarAviso(
                 AvisoCartao(
                     "Alunos antigos encontrados",
@@ -791,40 +855,68 @@ fun AppQualifica(
                         "importe um backup pelo menu.",
                 ),
             )
-            return false
+            aoTerminar(false, true)
+            return
         }
         if (antigos.nomeUsuario.isNullOrEmpty()) {
             antigos.nomeUsuario = atuais?.nomeUsuario
         }
-        dados = antigos
-        val gravou = try {
-            gravarDados(ctx, antigos, imediato = true)
-            true
-        } catch (e: Exception) {
-            false
-        }
-        if (gravou) {
+        escopo.launch {
+            aguardarGravacoes()
+            gravacoesPendentes++
+            val gravou = try {
+                filaGravacao.withLock {
+                    withContext(Dispatchers.IO) {
+                        try {
+                            gravarDados(
+                                ctx, antigos, imediato = true,
+                            )
+                            true
+                        } catch (e: Exception) {
+                            false
+                        }
+                    }
+                }
+            } finally {
+                gravacoesPendentes--
+            }
+            if (!gravou) {
+                marcarMigracaoPendente(ctx, true)
+                mostrarAviso(
+                    AvisoCartao(
+                        "Recuperação pendente",
+                        "Os alunos da versão antiga foram " +
+                            "encontrados, mas não foi possível " +
+                            "gravá-los neste celular. Confira o " +
+                            "espaço livre; o aplicativo tenta de " +
+                            "novo na próxima abertura.",
+                    ),
+                )
+                aoTerminar(false, false)
+                return@launch
+            }
+            dados = antigos
+            ultimoGravadoJson = dadosParaJson(antigos)
             marcarMigracaoConcluida(ctx)
-            marcarMigracaoPendente(ctx, false)
+            marcarMigracaoPendente(ctx, !confirmado)
             marcarRecuperacaoHttpsFeita(ctx)
-        } else {
-            marcarMigracaoPendente(ctx, true)
+            versao++
+            mostrarAviso(
+                AvisoCartao(
+                    "Alunos recuperados",
+                    if (descartados > 0) {
+                        "Os alunos da versão antiga voltaram para o " +
+                            "aplicativo. $descartados cadastro(s) " +
+                            "antigo(s) incompleto(s) ficaram de " +
+                            "fora; confira a lista."
+                    } else {
+                        "Os alunos da versão antiga voltaram " +
+                            "para o aplicativo."
+                    },
+                ),
+            )
+            aoTerminar(true, true)
         }
-        versao++
-        agendarAvisos(ctx, antigos)
-        mostrarAviso(
-            AvisoCartao(
-                "Alunos recuperados",
-                if (descartados > 0) {
-                    "Os alunos da versão antiga voltaram para o " +
-                        "aplicativo. $descartados cadastro(s) antigo(s) " +
-                        "incompleto(s) ficaram de fora; confira a lista."
-                } else {
-                    "Os alunos da versão antiga voltaram para o aplicativo."
-                },
-            ),
-        )
-        return true
     }
 
     // Tentativa de recuperacao sem segurar a abertura: roda por
@@ -851,21 +943,32 @@ fun AppQualifica(
             }
             when {
                 migrado != null && migrado.alunos.isNotEmpty() -> {
-                    val adotou = adotarAntigos(migrado, descartados)
-                    marcarRecuperacaoHttpsFeita(ctx)
-                    if (!adotou) {
-                        // Ja havia alunos atuais e o aviso explicou
-                        // que nada foi sobrescrito: decisao tomada,
-                        // nao repete a busca nem o aviso a cada
-                        // abertura.
-                        marcarMigracaoPendente(ctx, false)
-                        marcarMigracaoConcluida(ctx)
-                    } else if (!confirmado) {
-                        // Alunos vieram da origem reserva porque a
-                        // principal falhou: usa os achados, mas a
-                        // pendencia fica para tentar a principal na
-                        // proxima abertura.
-                        marcarMigracaoPendente(ctx, true)
+                    adotarAntigos(
+                        migrado, descartados, confirmado,
+                    ) { adotou, encerrarBusca ->
+                        if (!encerrarBusca) {
+                            // Antigos ja adotados ou gravacao que
+                            // falhou: nao avisa de novo nem encerra
+                            // a busca, a origem principal pode
+                            // ainda ter aluno que nao veio.
+                            return@adotarAntigos
+                        }
+                        marcarRecuperacaoHttpsFeita(ctx)
+                        if (!adotou) {
+                            // Ja havia alunos atuais e o aviso
+                            // explicou que nada foi sobrescrito:
+                            // decisao tomada, nao repete a busca
+                            // nem o aviso a cada abertura.
+                            marcarMigracaoPendente(ctx, false)
+                            marcarMigracaoConcluida(ctx)
+                        } else if (!confirmado) {
+                            // Alunos vieram da origem reserva
+                            // porque a principal falhou: usa os
+                            // achados, mas a pendencia fica para
+                            // tentar a principal na proxima
+                            // abertura.
+                            marcarMigracaoPendente(ctx, true)
+                        }
                     }
                 }
                 confirmado -> {
@@ -898,10 +1001,17 @@ fun AppQualifica(
     // a leitura antiga falhou nao vira perda definitiva. Com alunos
     // atuais, nada antigo sobrescreve e a pendencia se encerra.
     LaunchedEffect(Unit) {
-        val salvo = carregarDados(ctx)
+        // Carregar e reagendar fora da thread da tela: arquivo
+        // grande e centenas de alarmes nao seguram a abertura.
+        val salvo = withContext(Dispatchers.IO) {
+            carregarDados(ctx).also { carregado ->
+                if (carregado != null) {
+                    agendarAvisos(ctx, carregado)
+                }
+            }
+        }
         if (salvo != null) {
             dados = salvo
-            agendarAvisos(ctx, salvo)
             if (ultimosDescartadosCarga > 0) {
                 mostrarAviso(AvisoCartao(
                     "Alguns cadastros não foram lidos",
@@ -946,34 +1056,62 @@ fun AppQualifica(
                 if (tempoEsgotadoAbertura) return@migrarDoCordova
                 val d = migrado ?: Dados()
                 dados = d
-                // Se a leitura antiga falhou, nao grava vazio por cima
-                // nem encerra a migracao: fica pendente, avisa, e a
-                // proxima abertura tenta de novo mesmo que esta sessao
-                // grave um arquivo vazio ao usar o app.
-                if (!confirmado) {
-                    marcarMigracaoPendente(ctx, true)
-                    mostrarAviso(
-                        AvisoCartao(
-                            "Recuperação pendente",
-                            "Ainda não foi possível ler os alunos da " +
-                                "versão antiga. O aplicativo tenta de " +
-                                "novo na próxima abertura; se você tem " +
-                                "um backup, importe pelo menu.",
-                        ),
-                    )
-                }
-                if (confirmado) {
+                escopo.launch {
+                    aguardarGravacoes()
+                    if (tempoEsgotadoAbertura) return@launch
+                    if (!confirmado) {
+                        // Leitura antiga falhou: nao grava vazio por
+                        // cima nem encerra a migracao, fica pendente
+                        // e avisa. Os alunos achados mesmo assim
+                        // ganham aviso agendado nesta sessao.
+                        marcarMigracaoPendente(ctx, true)
+                        withContext(Dispatchers.IO) {
+                            agendarAvisos(ctx, d)
+                        }
+                        mostrarAviso(
+                            AvisoCartao(
+                                "Recuperação pendente",
+                                "Ainda não foi possível ler os alunos " +
+                                    "da versão antiga. O aplicativo " +
+                                    "tenta de novo na próxima abertura; " +
+                                    "se você tem um backup, importe " +
+                                    "pelo menu.",
+                            ),
+                        )
+                        return@launch
+                    }
                     // Confirmado ja cobre as duas origens: vazio so
                     // confirma com https://localhost/ e file://
                     // vazias, entao pode encerrar migracao e a
-                    // recuperacao unica de uma vez.
-                    marcarMigracaoPendente(ctx, false)
-                    val gravou = runCatching { gravarDados(ctx, d) }.isSuccess
+                    // recuperacao unica de uma vez. Grava e agenda
+                    // os avisos em IO, antes de anunciar descarte.
+                    gravacoesPendentes++
+                    val gravou = try {
+                        filaGravacao.withLock {
+                            withContext(Dispatchers.IO) {
+                                try {
+                                    gravarDados(
+                                        ctx, d, imediato = true,
+                                    )
+                                    true
+                                } catch (e: Exception) {
+                                    false
+                                }
+                            }
+                        }
+                    } finally {
+                        gravacoesPendentes--
+                    }
                     if (gravou) {
+                        ultimoGravadoJson = dadosParaJson(d)
+                        marcarMigracaoPendente(ctx, false)
                         marcarMigracaoConcluida(ctx)
                         marcarRecuperacaoHttpsFeita(ctx)
                     } else {
                         marcarMigracaoPendente(ctx, true)
+                        withContext(Dispatchers.IO) {
+                            agendarAvisos(ctx, d)
+                        }
                     }
                     if (descartados > 0) {
                         val quantos = if (descartados == 1) {
@@ -1105,37 +1243,63 @@ fun AppQualifica(
         ActivityResultContracts.RequestPermission(),
     ) { ok ->
         if (ok) {
-            dados?.let { agendarAvisos(ctx, it) }
+            dados?.let { atuais ->
+                escopo.launch {
+                    withContext(Dispatchers.IO) {
+                        agendarAvisos(ctx, atuais)
+                    }
+                }
+            }
         } else {
             marcarPermissaoRecusada(ctx, "notificacao")
         }
         revisaoPermissao++
     }
-    // Voltou das configuracoes: concedeu, reagenda; continuou negado,
-    // guarda a recusa e nao pergunta de novo na proxima abertura.
+    // Voltou das configuracoes ou de outro aplicativo: so
+    // reagenda se a permissao mudou ou ficou pendencia gravada.
+    // Reagendar centenas de alarmes a cada retorno, na thread da
+    // tela e sem conferir a permissao, travava a volta ao app.
     LaunchedEffect(retornoConfig) {
-        // Conceder notificacao fora do fluxo do cartao (configuracoes
-        // do sistema com o app vivo) tambem reagenda e mostra o
-        // lembrete perdido, sem duplicar (jaAvisados protege).
-        if (retornoConfig > 0 && notificacoesPermitidas(ctx)) {
-            dados?.let { agendarAvisos(ctx, it) }
+        val permitida = notificacoesPermitidas(ctx)
+        val exato = podeAlarmeExato(ctx)
+        val mudou = permissaoNotifAnterior != null &&
+            (permitida != permissaoNotifAnterior ||
+                exato != exatoAnterior)
+        permissaoNotifAnterior = permitida
+        exatoAnterior = exato
+        fun reagendarEmIo() {
+            dados?.let { atuais ->
+                escopo.launch {
+                    withContext(Dispatchers.IO) {
+                        agendarAvisos(ctx, atuais)
+                    }
+                }
+            }
+        }
+        // Conceder notificacao fora do fluxo do cartao
+        // (configuracoes do sistema com o app vivo) reagenda e
+        // mostra o lembrete perdido, sem duplicar (jaAvisados
+        // protege). Sem mudanca e sem pendencia, nada reagenda.
+        if (retornoConfig > 0 && permitida &&
+            (mudou || reagendamentoPendente(ctx))
+        ) {
+            reagendarEmIo()
         }
         if (aguardandoExato) {
             aguardandoExato = false
-            if (podeAlarmeExato(ctx)) {
-                dados?.let { agendarAvisos(ctx, it) }
+            if (exato) {
+                if (permitida) reagendarEmIo()
             } else {
                 marcarPermissaoRecusada(ctx, "alarmeExato")
             }
         }
         if (aguardandoNotifConfig) {
             aguardandoNotifConfig = false
-            // Permissao concedida com canal bloqueado continua sem
-            // aviso nenhum: so conta como concedida se a notificacao
-            // realmente pode aparecer.
-            val concedida = notificacoesPermitidas(ctx)
-            if (concedida) {
-                dados?.let { agendarAvisos(ctx, it) }
+            // Permissao concedida com canal bloqueado continua
+            // sem aviso nenhum: so conta como concedida se a
+            // notificacao realmente pode aparecer.
+            if (permitida) {
+                reagendarEmIo()
             } else {
                 marcarPermissaoRecusada(ctx, "notificacao")
             }
@@ -1240,9 +1404,12 @@ fun AppQualifica(
             return@rememberLauncherForActivityResult
         }
         importando = true
-        // Leitura, interpretacao e gravacao fora da thread principal.
+        // Leitura, interpretacao e gravacao fora da thread
+        // principal, depois das gravacoes ja enfileiradas: uma
+        // escrita atrasada nao passa por cima do backup importado.
         escopo.launch {
             try {
+                aguardarGravacoes()
                 val novo = withContext(Dispatchers.IO) {
                     val texto = try {
                         ctx.contentResolver.openInputStream(uri)
@@ -1404,35 +1571,37 @@ fun AppQualifica(
             return
         }
         exportando = true
-        // Retrato serializado na hora: editar durante a gravacao nao
-        // mistura a lista no meio da exportacao. So gravar o arquivo
-        // vai para fora da thread principal.
-        val texto = dadosParaJson(d)
-        // Nao exporta o que a propria importacao recusaria.
-        if (!jsonGravavel(texto) ||
-            texto.toByteArray(Charsets.UTF_8).size > LIMITE_BACKUP_BYTES
-        ) {
-            // Libera a trava: sem isto exportando ficava ligado
-            // para sempre e nenhuma exportacao ou importacao
-            // seguinte andava.
-            exportando = false
-            mostrarAviso(AvisoCartao(
-                "Não foi possível exportar",
-                "Os dados atuais passam do tamanho de um backup " +
-                    "importável. O arquivo anterior não foi alterado.",
-            ))
-            return
-        }
         escopo.launch {
+            // A trava de operacao libera no finally em qualquer
+            // recusa (teto, falha): exportacao recusada nao pode
+            // travar importar e exportar ate fechar o aplicativo.
             try {
-                val uri = withContext(Dispatchers.IO) {
+                aguardarGravacoes()
+                // Retrato depois da fila: exporta o que gravou,
+                // nao o estado de antes da ultima gravacao.
+                val texto = dadosParaJson(d)
+                // Nao exporta o que a propria importacao recusaria.
+                if (!jsonGravavel(texto) ||
+                    texto.toByteArray(Charsets.UTF_8).size >
+                    LIMITE_BACKUP_BYTES
+                ) {
+                    mostrarAviso(AvisoCartao(
+                        "Não foi possível exportar",
+                        "Os dados atuais passam do tamanho de um " +
+                            "backup importável. O arquivo " +
+                            "anterior não foi alterado.",
+                    ))
+                    return@launch
+                }
+                val (uri, nomeReal) = withContext(Dispatchers.IO) {
                     salvarNosDownloads(ctx, texto)
                 }
                 ultimoBackup = texto
                 ultimoBackupUri = uri
                 mostrarAviso(AvisoCartao(
                     "Backup exportado",
-                    "O arquivo qualifica-backup.json foi salvo nos Downloads do celular.",
+                    "O arquivo $nomeReal foi salvo nos " +
+                        "Downloads do celular.",
                     compartilhar = true,
                 ))
             } catch (e: Exception) {
@@ -1574,17 +1743,14 @@ fun AppQualifica(
                                     if (travaAcaoAluno() && podeEditar() &&
                                         !naoComecou(a)
                                     ) {
-                                        a.pagos[chaveMes(LocalDate.now())] =
+                                        val chaveAtual =
+                                            chaveMes(LocalDate.now())
+                                        a.pagos[chaveAtual] =
                                             Instant.now().toString()
                                         // Teto de pagos sem beco: poda
-                                        // os meses mais antigos.
-                                        while (a.pagos.size >
-                                            MAX_PAGOS_POR_ALUNO
-                                        ) {
-                                            a.pagos.remove(
-                                                a.pagos.keys.min(),
-                                            )
-                                        }
+                                        // os meses mais antigos, sem
+                                        // apagar o recem-marcado.
+                                        podarPagos(a, chaveAtual)
                                         gravar(imediato = true)
                                     }
                                 },
@@ -1670,19 +1836,21 @@ fun AppQualifica(
                                 rascunho = rascunhoConfig,
                                 aoVoltar = { tela = Tela.INICIO },
                                 aoPodeSalvar = { podeEditar() },
-                                aoSalvar = {
+                                aoSalvar = { aoSucesso ->
                                     if (!podeEditar()) {
                                         false
                                     } else {
-                                        val gravou = gravar()
-                                        if (gravou) {
-                                            // Salvar limpa o rascunho: o novo
-                                            // nasce igual ao gravado e edicoes
-                                            // seguintes continuam preservadas.
+                                        gravar(aoSucesso = {
+                                            // Salvar limpa o rascunho
+                                            // so depois de gravar: o
+                                            // novo nasce igual ao
+                                            // gravado e edicoes
+                                            // seguintes continuam
+                                            // preservadas.
                                             rascunhoConfig = null
                                             prepararRascunhoConfig()
-                                        }
-                                        gravou
+                                            aoSucesso()
+                                        })
                                     }
                                 },
                                 aoAviso = { mostrarAviso(it) },
@@ -2072,71 +2240,91 @@ fun abrirWhats(ctx: android.content.Context, dados: Dados, a: Aluno): Boolean {
     return false
 }
 
-fun salvarNosDownloads(ctx: android.content.Context, texto: String): Uri {
+// Salva o backup nos Downloads e devolve o endereco e o nome
+// real do arquivo: o sistema pode renomear para
+// "qualifica-backup (1).json" e anunciar o nome errado manda o
+// usuario procurar um arquivo que nao e o novo. O backup
+// anterior so sai depois que o novo esta confirmado com o nome
+// final; se a troca falhar, o anterior volta e o novo fica com
+// o nome que realmente ganhou.
+fun salvarNosDownloads(
+    ctx: android.content.Context,
+    texto: String,
+): Pair<Uri, String> {
     if (Build.VERSION.SDK_INT >= 29) {
         val resolver = ctx.contentResolver
-        // Backup anterior so sai depois que o novo esta inteiro
-        // gravado num temporario pendente (invisivel nos Downloads):
-        // falha no meio nao trunca nem apaga o backup que ja existia.
-        var existente: Uri? = null
-        // So a raiz dos Downloads: backup de mesmo nome dentro de uma
-        // subpasta nao e o nosso e nao pode ser sobrescrito.
-        resolver.query(
-            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-            arrayOf(MediaStore.Downloads._ID),
-            "${MediaStore.Downloads.DISPLAY_NAME} = ? AND " +
-                "${MediaStore.Downloads.RELATIVE_PATH} IN (?, ?)",
-            arrayOf(
-                "qualifica-backup.json",
-                Environment.DIRECTORY_DOWNLOADS + "/",
-                Environment.DIRECTORY_DOWNLOADS,
-            ),
-            null,
-        )?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                existente = Uri.withAppendedPath(
-                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                    cursor.getLong(0).toString(),
-                )
-            }
-        }
-        // Temporario pendente de uma exportacao interrompida (processo
-        // morto no meio) fica invisivel ocupando o nome: limpa os
-        // nossos na raiz antes de criar o novo.
-        resolver.query(
-            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-            arrayOf(MediaStore.Downloads._ID),
-            "${MediaStore.Downloads.DISPLAY_NAME} = ? AND " +
-                "${MediaStore.Downloads.RELATIVE_PATH} IN (?, ?)",
-            arrayOf(
-                ".qualifica-backup.tmp.json",
-                Environment.DIRECTORY_DOWNLOADS + "/",
-                Environment.DIRECTORY_DOWNLOADS,
-            ),
-            null,
-        )?.use { cursor ->
-            while (cursor.moveToNext()) {
-                runCatching {
-                    resolver.delete(
+        fun consultar(nome: String): List<Uri> {
+            val achados = mutableListOf<Uri>()
+            // So a raiz dos Downloads: backup de mesmo nome dentro
+            // de uma subpasta nao e o nosso.
+            resolver.query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.Downloads._ID),
+                "${MediaStore.Downloads.DISPLAY_NAME} = ? AND " +
+                    "${MediaStore.Downloads.RELATIVE_PATH} IN (?, ?)",
+                arrayOf(
+                    nome,
+                    Environment.DIRECTORY_DOWNLOADS + "/",
+                    Environment.DIRECTORY_DOWNLOADS,
+                ),
+                null,
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    achados.add(
                         Uri.withAppendedPath(
                             MediaStore.Downloads.EXTERNAL_CONTENT_URI,
                             cursor.getLong(0).toString(),
                         ),
-                        null,
-                        null,
                     )
                 }
             }
+            return achados
         }
-        val valoresTmp = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, ".qualifica-backup.tmp.json")
-            put(MediaStore.Downloads.MIME_TYPE, "application/json")
-            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-            put(MediaStore.Downloads.IS_PENDING, 1)
+        fun nomeReal(uri: Uri): String? = runCatching {
+            resolver.query(
+                uri,
+                arrayOf(MediaStore.Downloads.DISPLAY_NAME),
+                null, null, null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0)
+                else null
+            }
+        }.getOrNull()
+        fun renomear(uri: Uri, nome: String, pendente: Int?): Boolean =
+            try {
+                resolver.update(
+                    uri,
+                    ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, nome)
+                        if (pendente != null) {
+                            put(MediaStore.Downloads.IS_PENDING, pendente)
+                        }
+                    },
+                    null, null,
+                ) > 0
+            } catch (e: Exception) {
+                false
+            }
+        val existentes = consultar("qualifica-backup.json")
+        // Temporario pendente de exportacao interrompida fica
+        // invisivel ocupando o nome: limpa os nossos na raiz.
+        for (velho in consultar(".qualifica-backup.tmp.json")) {
+            runCatching { resolver.delete(velho, null, null) }
         }
         val tmp = resolver.insert(
             MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-            valoresTmp,
+            ContentValues().apply {
+                put(
+                    MediaStore.Downloads.DISPLAY_NAME,
+                    ".qualifica-backup.tmp.json",
+                )
+                put(MediaStore.Downloads.MIME_TYPE, "application/json")
+                put(
+                    MediaStore.Downloads.RELATIVE_PATH,
+                    Environment.DIRECTORY_DOWNLOADS,
+                )
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            },
         ) ?: throw IllegalStateException("sem uri")
         try {
             val saida = resolver.openOutputStream(tmp, "wt")
@@ -2152,46 +2340,46 @@ fun salvarNosDownloads(ctx: android.content.Context, texto: String): Uri {
             runCatching { resolver.delete(tmp, null, null) }
             throw e
         }
-        // Novo inteiro no temporario: agora sim troca o nome. Apagar
-        // o anterior antes de renomear evita "qualifica-backup (1)".
-        val anterior = existente
-        if (anterior != null) {
-            runCatching { resolver.delete(anterior, null, null) }
-        }
-        val valoresFinais = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, "qualifica-backup.json")
-            put(MediaStore.Downloads.IS_PENDING, 0)
-        }
-        val atualizados = try {
-            resolver.update(tmp, valoresFinais, null, null)
-        } catch (e: Exception) {
-            0
-        }
-        if (atualizados == 0) {
-            // Renomear falhou depois de gravar: pelo menos publica o
-            // temporario para o backup nao ficar invisivel, e avisa
-            // pelo erro para nao anunciar o nome errado.
-            runCatching {
-                resolver.update(
-                    tmp,
-                    ContentValues().apply {
-                        put(MediaStore.Downloads.IS_PENDING, 0)
-                    },
-                    null,
-                    null,
-                )
+        // Novo inteiro no temporario. O anterior sai do nome
+        // final para uma reserva, sem apagar: se a troca falhar,
+        // ele volta e nenhum backup se perde.
+        val anterior = existentes.firstOrNull()
+        val anteriorReservado = anterior != null && renomear(
+            anterior, ".qualifica-backup.anterior.json", null,
+        )
+        val trocou = renomear(tmp, "qualifica-backup.json", 0)
+        if (!trocou) {
+            // Publica o novo com o nome que ele tem e devolve o
+            // anterior ao nome final: os dois ficam nos Downloads
+            // e o aviso diz o nome real do novo.
+            renomear(tmp, ".qualifica-backup.tmp.json", 0)
+            if (anterior != null && anteriorReservado) {
+                renomear(anterior, "qualifica-backup.json", null)
             }
-            throw IllegalStateException("sem renomear backup")
+            return tmp to (nomeReal(tmp)
+                ?: ".qualifica-backup.tmp.json")
         }
-        return tmp
+        val nomeFinal = nomeReal(tmp) ?: "qualifica-backup.json"
+        if (nomeFinal == "qualifica-backup.json") {
+            // Novo confirmado no nome final: agora sim o
+            // anterior e duplicados antigos podem sair.
+            for (velho in existentes) {
+                runCatching { resolver.delete(velho, null, null) }
+            }
+        } else if (anterior != null && anteriorReservado) {
+            // Sistema deu outro nome ao novo (duplicado): o
+            // anterior continua sendo o backup do nome final.
+            renomear(anterior, "qualifica-backup.json", null)
+        }
+        return tmp to nomeFinal
     }
     val pasta = Environment.getExternalStoragePublicDirectory(
         Environment.DIRECTORY_DOWNLOADS,
     )
-    // Pasta de Downloads pode nao existir ainda num aparelho novo.
     pasta.mkdirs()
     val arquivo = File(pasta, "qualifica-backup.json")
     val temporario = File(pasta, ".qualifica-backup.tmp.json")
+    val reserva = File(pasta, ".qualifica-backup.anterior.json")
     try {
         temporario.outputStream().use { saida ->
             saida.write(texto.toByteArray(Charsets.UTF_8))
@@ -2202,14 +2390,22 @@ fun salvarNosDownloads(ctx: android.content.Context, texto: String): Uri {
         runCatching { temporario.delete() }
         throw e
     }
-    // Renomear por cima troca sem truncar o anterior antes da hora.
-    if (!temporario.renameTo(arquivo)) {
-        runCatching { arquivo.delete() }
-        if (!temporario.renameTo(arquivo)) {
-            throw IllegalStateException("sem renomear backup")
-        }
+    // Anterior para a reserva antes da troca, sem apagar: troca
+    // confirmada apaga a reserva; troca que falha devolve o
+    // anterior e o novo fica com o nome temporario real.
+    val reservou = arquivo.exists() && arquivo.renameTo(reserva)
+    if (temporario.renameTo(arquivo)) {
+        if (reservou) runCatching { reserva.delete() }
+        return FileProvider.getUriForFile(
+            ctx, "com.emery.qualifica.arquivos", arquivo,
+        ) to arquivo.name
     }
-    return FileProvider.getUriForFile(ctx, "com.emery.qualifica.arquivos", arquivo)
+    if (reservou && !arquivo.exists()) {
+        reserva.renameTo(arquivo)
+    }
+    return FileProvider.getUriForFile(
+        ctx, "com.emery.qualifica.arquivos", temporario,
+    ) to temporario.name
 }
 
 @Composable
@@ -2573,7 +2769,7 @@ fun Campo(
     )
     OutlinedTextField(
         value = valor,
-        onValueChange = { aoMudar(it.take(maxCaracteres)) },
+        onValueChange = { aoMudar(cortarTextoSeguro(it, maxCaracteres)) },
         modifier = Modifier
             .fillMaxWidth()
             .semantics { contentDescription = rotulo }
@@ -2632,7 +2828,7 @@ fun Campo(
 val RegexSemAcento = Regex("\\p{Mn}+")
 
 fun semAcento(texto: String): String =
-    Normalizer.normalize(texto.lowercase(), Normalizer.Form.NFD)
+    Normalizer.normalize(texto.lowercase(PT_BR), Normalizer.Form.NFD)
         .replace(RegexSemAcento, "")
 
 // Busca sem acento e sem espacos repetidos: "maria  silva" com
@@ -2687,7 +2883,7 @@ fun TelaInicio(
         dados.alunos.mapIndexed { i, a ->
             Triple(a, i, status(a, hoje)) to textosBusca[i]
         }.filter { (item, textoBusca) ->
-            (filtro == "todos" || filtro == item.third.tipo.name.lowercase()) &&
+            (filtro == "todos" || filtro == item.third.tipo.name.lowercase(Locale.ROOT)) &&
                 textoBusca.contains(buscaLimpa)
         }.map { it.first }.sortedBy { ordem[it.third.tipo] }
     }
@@ -2763,7 +2959,7 @@ fun TelaInicio(
                 )
                 Column(Modifier.clearAndSetSemantics { }) {
                     TextoQualifica(
-                        "RECEBIDO EM " + nomeMes(YearMonth.from(hoje)).uppercase(),
+                        "RECEBIDO EM " + nomeMes(YearMonth.from(hoje)).uppercase(PT_BR),
                         12,
                         FontWeight.SemiBold,
                         Color(0xFFBFDBFE),
@@ -2853,7 +3049,7 @@ fun TelaInicio(
                             Modifier.weight(1.15f),
                         )
                         ColunaResumo(
-                            "VS " + nomeMes(YearMonth.from(hoje).minusMonths(1)).uppercase(),
+                            "VS " + nomeMes(YearMonth.from(hoje).minusMonths(1)).uppercase(PT_BR),
                             resumo.comparativo,
                             Modifier.weight(0.7f),
                         )
@@ -2887,7 +3083,7 @@ fun TelaInicio(
             ) {
                 OutlinedTextField(
                     value = busca,
-                    onValueChange = { aoBuscar(it.take(MAX_NOME)) },
+                    onValueChange = { aoBuscar(cortarTextoSeguro(it, MAX_NOME)) },
                     modifier = Modifier.fillMaxWidth()
                         .semantics { contentDescription = "Buscar aluno" },
                     placeholder = { TextoQualifica("Buscar aluno", 16, cor = CinzaTexto) },
@@ -3135,7 +3331,8 @@ fun CartaoAluno(
             Column(Modifier.weight(1f)) {
                 TextoQualifica(aluno.nome, 16, FontWeight.Bold, espacamento = -0.16f, maxLinhas = 1)
                 TextoQualifica(
-                    aluno.curso + " · vence dia " + aluno.dia +
+                    aluno.curso + " · vence dia " +
+                        diaVencimentoReferencia(aluno) +
                         if (aluno.resp.isNotEmpty()) " · resp. " + aluno.resp else "",
                     12.5,
                     cor = CinzaTexto,
@@ -3499,7 +3696,7 @@ fun TelaForm(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextoQualifica(
                         mesInicio?.let {
-                            nomeMes(it).replaceFirstChar { ch -> ch.uppercase() } +
+                            nomeMes(it).replaceFirstChar { ch -> ch.uppercase(PT_BR) } +
                                 " de " + it.year
                         } ?: inicio,
                         16,
@@ -3521,7 +3718,7 @@ fun TelaForm(
                         },
                         text = {
                             TextoQualifica(
-                                nomeMes(mes).replaceFirstChar { it.uppercase() } +
+                                nomeMes(mes).replaceFirstChar { it.uppercase(PT_BR) } +
                                     " de " + mes.year,
                                 16,
                                 if (chaveMes(mes) == inicio) {
@@ -3556,9 +3753,9 @@ fun TelaForm(
             }
             BotaoQualifica("Salvar aluno", Azul, modifier = Modifier.weight(2f).fillMaxHeight()) {
                 val aluno = Aluno(
-                    nome = nome.trim(),
-                    resp = resp.trim(),
-                    whats = whats.trim(),
+                    nome = apararTexto(nome),
+                    resp = apararTexto(resp),
+                    whats = apararTexto(whats),
                     curso = curso,
                     dia = diaSalvar(dia),
                     inicio = inicio.ifEmpty { chaveMes(LocalDate.now()) },
@@ -3621,7 +3818,7 @@ fun TelaHistorico(
     // historico aberto nao troca a lista no meio da saida.
     val dadosCongelados = remember { dados }
     val pagos = remember(dadosCongelados, chave) {
-        dadosCongelados.alunos.filter { pagoNoMes(it, chave) }
+        dadosCongelados.alunos.filter { pagoContaNoMes(it, mes) }
             // Instante de verdade, nao texto: "10:00-03:00" e
             // "12:00Z" ordenam pelo momento, e a data exibida sai
             // no fuso do aparelho para os dois formatos.
@@ -3630,7 +3827,7 @@ fun TelaHistorico(
                 val pagoEm = parseInstante(a.pagos[chave])
                     ?.atZone(java.time.ZoneId.systemDefault())
                     ?.toLocalDate()
-                    ?.format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+                    ?.format(DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.US))
                     ?: ""
                 Triple(a, valorDoAluno(dadosCongelados, a), pagoEm)
             }
@@ -3683,7 +3880,7 @@ fun TelaHistorico(
                                 liveRegion = LiveRegionMode.Polite
                                 contentDescription =
                                     nomeMes(mes)
-                                        .replaceFirstChar { it.uppercase() } +
+                                        .replaceFirstChar { it.uppercase(PT_BR) } +
                                         " de " + mes.year + ": " +
                                         "${pagos.size} pagamento" +
                                         "${if (pagos.size == 1) "" else "s"}, " +
@@ -3692,7 +3889,7 @@ fun TelaHistorico(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         TextoQualifica(
-                            nomeMes(mes).replaceFirstChar { it.uppercase() } +
+                            nomeMes(mes).replaceFirstChar { it.uppercase(PT_BR) } +
                                 " de " + mes.year,
                             18,
                             FontWeight.ExtraBold,
@@ -3819,7 +4016,7 @@ fun TelaConfig(
     rascunho: RascunhoConfig?,
     aoVoltar: () -> Unit,
     aoPodeSalvar: () -> Boolean = { true },
-    aoSalvar: () -> Boolean,
+    aoSalvar: (aoSucesso: () -> Unit) -> Boolean,
     aoAviso: (AvisoCartao) -> Unit,
 ) {
     // Retrato da abertura para a reserva: importar backup com as
@@ -3944,9 +4141,9 @@ fun TelaConfig(
                 // antigo: mostra o valor que realmente ficou salvo.
                 valorBasica = formatarValorCampo(dados.valores[CURSO_BASICA] ?: 150.0)
                 valorAvancada = formatarValorCampo(dados.valores[CURSO_AVANCADA] ?: 200.0)
-                // So anuncia sucesso se gravou de verdade; a falha
-                // ja virou cartao no gravar() do App.
-                if (aoSalvar()) {
+                // So anuncia sucesso depois de gravar de verdade
+                // em IO; a falha ja vira cartao no gravar() do App.
+                aoSalvar {
                     aoAviso(
                         AvisoCartao(
                             "Tudo salvo",
@@ -3960,10 +4157,6 @@ fun TelaConfig(
     }
     }
 }
-
-fun formatarValorCampo(v: Double): String =
-    if (v == v.roundToInt().toDouble()) v.roundToInt().toString()
-    else String.format(Locale.US, "%.2f", v).replace(".", ",")
 
 @Composable
 fun Gaveta(
@@ -4422,7 +4615,7 @@ fun CartaoEditarNome(
                                 it
                             } else {
                                 it.copy(
-                                    text = it.text.take(MAX_NOME),
+                                    text = cortarTextoSeguro(it.text, MAX_NOME),
                                     selection = TextRange(
                                         minOf(it.selection.start, MAX_NOME),
                                         minOf(it.selection.end, MAX_NOME),
@@ -4448,7 +4641,7 @@ fun CartaoEditarNome(
                             if (visivel && nome.text.trim().isEmpty()) {
                                 erroNome = true
                             } else if (visivel) {
-                                aoSalvar(nome.text.trim())
+                                aoSalvar(apararTexto(nome.text))
                             }
                         },
                     ),
@@ -4507,7 +4700,7 @@ fun CartaoEditarNome(
                         runCatching { foco.requestFocus() }
                     } else if (visivel) {
                         focoLocalNome.clearFocus()
-                        aoSalvar(nome.text.trim())
+                        aoSalvar(apararTexto(nome.text))
                     }
                 }
             }
@@ -4587,7 +4780,7 @@ fun PrimeiraVez(
         )
         OutlinedTextField(
             value = nome,
-            onValueChange = { nome = it.take(MAX_NOME) },
+            onValueChange = { nome = cortarTextoSeguro(it, MAX_NOME) },
             modifier = Modifier.widthIn(max = 340.dp).fillMaxWidth()
                 .semantics { contentDescription = "Seu nome" },
             placeholder = { TextoQualifica("Seu nome", 18, cor = CinzaTexto) },
@@ -4599,7 +4792,7 @@ fun PrimeiraVez(
             ),
             keyboardActions = KeyboardActions(
                 onDone = {
-                    val n = nome.trim()
+                    val n = apararTexto(nome)
                     if (n.isEmpty()) {
                         aoAviso(
                             AvisoCartao(
@@ -4642,7 +4835,7 @@ fun PrimeiraVez(
                     tamanhoBotao = it.size
                 }
                 .pressionavel(habilitado = !expandindo, raioAnelDp = 12) {
-                    val n = nome.trim()
+                    val n = apararTexto(nome)
                     if (n.isEmpty()) {
                         aoAviso(
                             AvisoCartao(

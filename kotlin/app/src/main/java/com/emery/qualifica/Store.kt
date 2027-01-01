@@ -140,23 +140,55 @@ const val LIMITE_DADOS_BYTES = 16 * 1024 * 1024
 @Volatile var ultimosDescartadosCarga: Int = 0
     private set
 
+// Copia corrompida so grava quando o conteudo mudou: regravava
+// o arquivo inteiro a cada carga (abertura, receiver, boot) com
+// o mesmo conteudo, gastando escrita e segurando a trava.
+fun arquivosIguais(a: File, b: File): Boolean {
+    if (!a.isFile || !b.isFile || a.length() != b.length()) {
+        return false
+    }
+    return runCatching {
+        a.inputStream().use { entradaA ->
+            b.inputStream().use { entradaB ->
+                val bufferA = ByteArray(64 * 1024)
+                val bufferB = ByteArray(64 * 1024)
+                while (true) {
+                    val lidosA = entradaA.read(bufferA)
+                    val lidosB = entradaB.read(bufferB)
+                    if (lidosA != lidosB) return@runCatching false
+                    if (lidosA < 0) return@runCatching true
+                    for (i in 0 until lidosA) {
+                        if (bufferA[i] != bufferB[i]) {
+                            return@runCatching false
+                        }
+                    }
+                }
+                @Suppress("UNREACHABLE_CODE") true
+            }
+        }
+    }.getOrDefault(false)
+}
+
 fun carregarDados(ctx: Context): Dados? = synchronized(travaDados) {
     val f = arquivoDados(ctx)
     runCatching { recuperarReservaSeFaltar(f) }
     if (!f.exists()) return@synchronized null
+    var copiaCorrompidaTentada = false
     fun guardarCopiaCorrompida() {
         // Arquivo ilegivel nao some em silencio: guarda copia antes
         // de qualquer migracao ou gravacao nova passar por cima
         // dele. Acima do teto nao copia: encher o aparelho com a
         // copia de um arquivo que nao e cadastro de escola seria
-        // pior que o arquivo original.
+        // pior que o arquivo original. Uma vez por carga e so se
+        // o conteudo mudou desde a copia guardada.
+        if (copiaCorrompidaTentada) return
+        copiaCorrompidaTentada = true
         if (f.length() > LIMITE_DADOS_BYTES) return
-        runCatching {
-            copiarAtomico(
-                f,
-                File(ctx.filesDir, "qualifica-dados.corrompido.json"),
-            )
-        }
+        val copia = File(
+            ctx.filesDir, "qualifica-dados.corrompido.json",
+        )
+        if (arquivosIguais(f, copia)) return
+        runCatching { copiarAtomico(f, copia) }
     }
     // Leitura limitada, mas tolerante a byte quebrado: um caractere
     // corrompido num nome nao pode custar todos os alunos, a
@@ -237,7 +269,22 @@ fun gravarDados(ctx: Context, dados: Dados, imediato: Boolean = false) {
         reagendamentoPendente?.let { handlerAvisos.removeCallbacks(it) }
         reagendamentoPendente = null
         if (imediato) {
-            agendarAvisos(ctx, dados)
+            // Reagendar ate 450 alarmes nao roda na thread de quem
+            // gravou (tela no Recebi, importacao): thread propria
+            // ja, com a mesma geracao da copia serializada e a
+            // renovacao curta de reserva se o processo morrer
+            // antes de ela rodar. A pendencia ja esta gravada.
+            agendarRenovacaoEm(ctx, 700)
+            Thread {
+                synchronized(travaDados) {
+                    if (geracao == geracaoReagendamento) {
+                        agendarAvisos(
+                            ctx,
+                            dadosDeJson(json) ?: dados,
+                        )
+                    }
+                }
+            }.start()
         } else {
             val tarefa = Runnable {
                 // Reagendar centenas de alarmes nao roda na thread
