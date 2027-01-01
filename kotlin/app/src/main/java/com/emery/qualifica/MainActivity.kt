@@ -41,6 +41,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -94,6 +95,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -103,6 +105,7 @@ import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
@@ -146,6 +149,7 @@ import java.time.format.DateTimeFormatter
 import java.text.Normalizer
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlin.random.Random
 import kotlinx.coroutines.delay
 
 // Identidade do Emerson: azul, azul-marinho, verde-azulado, branco e
@@ -182,6 +186,55 @@ fun Modifier.consumirToque(): Modifier = this.pointerInput(Unit) {
         }
     }
 }
+
+// Pressao igual ao button:active do antigo: encolhe para 0,98 em
+// 120 ms, sem ripple. Vai antes de clip/background na cadeia para
+// encolher o botao inteiro, nao so o conteudo.
+@Composable
+fun Modifier.pressionavel(
+    habilitado: Boolean = true,
+    escalaPressionado: Float = 0.98f,
+    aoClicar: () -> Unit,
+): Modifier {
+    val interacao = remember { MutableInteractionSource() }
+    val pressionado by interacao.collectIsPressedAsState()
+    val escala by animateFloatAsState(
+        if (pressionado && habilitado) escalaPressionado else 1f,
+        tween(120),
+        label = "pressao",
+    )
+    return this
+        .scale(escala)
+        .clickable(
+            interactionSource = interacao,
+            indication = null,
+            enabled = habilitado,
+            role = Role.Button,
+        ) { aoClicar() }
+}
+
+// Subida com fade do antigo (@keyframes subir): 16 dp, cubic-bezier
+// (.2,.8,.3,1). Hero e estatisticas 500 ms em cascata, cartoes 450.
+@Composable
+fun Modifier.subirAoEntrar(atrasoMs: Int = 0, duracaoMs: Int = 500): Modifier {
+    var entrou by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (atrasoMs > 0) delay(atrasoMs.toLong())
+        entrou = true
+    }
+    val curva = CubicBezierEasing(0.2f, 0.8f, 0.3f, 1f)
+    val alfa by animateFloatAsState(
+        if (entrou) 1f else 0f, tween(duracaoMs, easing = curva), label = "subirAlfa",
+    )
+    val sobe by animateFloatAsState(
+        if (entrou) 0f else 16f, tween(duracaoMs, easing = curva), label = "subirY",
+    )
+    return this.offset(y = sobe.dp).alpha(alfa)
+}
+
+// Atraso da cascata dos cartoes: so os primeiros visiveis animam,
+// lista longa ou filtro nao deixa buraco esperando a vez.
+fun atrasoCascata(indice: Int): Int = if (indice < 8) indice * 60 else -1
 
 data class AvisoCartao(
     val titulo: String,
@@ -914,9 +967,14 @@ fun AppQualifica(
                     }
                 },
             )
-            if (editandoNome) {
+            AnimatedVisibility(
+                visible = editandoNome,
+                enter = fadeIn(tween(220)),
+                exit = fadeOut(tween(220)),
+            ) {
                 CartaoEditarNome(
                     nomeAtual = d.nomeUsuario ?: "",
+                    visivel = editandoNome,
                     aoFechar = { editandoNome = false },
                     aoSalvar = { nome ->
                         d.nomeUsuario = nome
@@ -948,13 +1006,24 @@ fun AppQualifica(
                 )
             }
         }
-        aviso?.let { a ->
-            CartaoAviso(
-                aviso = a,
-                aoFechar = { aviso = null },
-                aoDescartar = { descartarAviso() },
-                aoCompartilhar = { compartilharBackup() },
-            )
+        // Ultimo aviso retido para a saida animar fade mais subida
+        // inversa, como o fecharAviso de 230 ms do antigo.
+        var ultimoAviso by remember { mutableStateOf<AvisoCartao?>(null) }
+        LaunchedEffect(aviso) { if (aviso != null) ultimoAviso = aviso }
+        AnimatedVisibility(
+            visible = aviso != null,
+            enter = fadeIn(tween(220)),
+            exit = fadeOut(tween(220)),
+        ) {
+            ultimoAviso?.let { a ->
+                CartaoAviso(
+                    aviso = a,
+                    visivel = aviso != null,
+                    aoFechar = { aviso = null },
+                    aoDescartar = { descartarAviso() },
+                    aoCompartilhar = { compartilharBackup() },
+                )
+            }
         }
         AnimatedVisibility(
             visible = abertura,
@@ -1263,10 +1332,10 @@ fun TopoApp(nomeUsuario: String?, aoMenu: () -> Unit, aoEditarNome: () -> Unit) 
                         contentDescription = "Menu"
                     }
                     .size(48.dp)
+                    .pressionavel { aoMenu() }
                     .clip(RoundedCornerShape(14.dp))
                     .background(Color.White)
-                    .border(1.dp, Borda, RoundedCornerShape(14.dp))
-                    .clickable(role = Role.Button) { aoMenu() },
+                    .border(1.dp, Borda, RoundedCornerShape(14.dp)),
                 contentAlignment = Alignment.Center,
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -1287,7 +1356,7 @@ fun TopoApp(nomeUsuario: String?, aoMenu: () -> Unit, aoEditarNome: () -> Unit) 
                 .padding(top = 2.dp)
                 .heightIn(min = 40.dp)
                 .fillMaxWidth()
-                .clickable(role = Role.Button) { aoEditarNome() },
+                .pressionavel { aoEditarNome() },
             contentAlignment = Alignment.CenterStart,
         ) {
             if (!nomeUsuario.isNullOrEmpty()) {
@@ -1311,6 +1380,12 @@ fun BotaoNovo(modifier: Modifier, aoClicar: () -> Unit) {
         tween(150),
         label = "novo",
     )
+    // #novo:active do antigo: scale(.9) rotate(90deg).
+    val giro by animateFloatAsState(
+        if (apertado) 90f else 0f,
+        tween(150),
+        label = "giroNovo",
+    )
     Box(
         modifier
             .semantics {
@@ -1325,7 +1400,16 @@ fun BotaoNovo(modifier: Modifier, aoClicar: () -> Unit) {
             .navigationBarsPadding()
             .padding(end = 20.dp, bottom = 24.dp)
             .size(62.dp)
-            .scale(escala)
+            .shadow(
+                12.dp, RoundedCornerShape(20.dp), clip = false,
+                ambientColor = Azul.copy(alpha = 0.45f),
+                spotColor = Azul.copy(alpha = 0.45f),
+            )
+            .graphicsLayer {
+                scaleX = escala
+                scaleY = escala
+                rotationZ = giro
+            }
             .clip(RoundedCornerShape(20.dp))
             .background(Azul)
             .pointerInput(Unit) {
@@ -1450,12 +1534,13 @@ fun TelaInicio(
             // Cartao do mes, toque abre o historico.
             Box(
                 Modifier
+                    .subirAoEntrar()
                     .fillMaxWidth()
+                    .pressionavel { aoHistorico() }
                     .clip(RoundedCornerShape(24.dp))
                     .background(
                         Brush.linearGradient(listOf(Marinho, Azul)),
                     )
-                    .clickable(role = Role.Button) { aoHistorico() }
                     .padding(22.dp),
             ) {
                 // Anel verde-azulado no canto, como no atual.
@@ -1491,11 +1576,16 @@ fun TelaInicio(
                     } else {
                         0f
                     }
-                    val largura by animateFloatAsState(
-                        fracao.coerceIn(0f, 1f),
-                        tween(700),
-                        label = "barra",
-                    )
+                    // Barra nasce de 0 e enche em 700 ms, como a
+                    // transition de width do antigo.
+                    val barra = remember { Animatable(0f) }
+                    LaunchedEffect(fracao) {
+                        barra.animateTo(
+                            fracao.coerceIn(0f, 1f),
+                            tween(700, easing = CubicBezierEasing(0.2f, 0.8f, 0.3f, 1f)),
+                        )
+                    }
+                    val largura = barra.value
                     Box(
                         Modifier
                             .fillMaxWidth()
@@ -1544,9 +1634,9 @@ fun TelaInicio(
                 Modifier.padding(top = 14.dp, bottom = 20.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Stat(resumo.atrasados, "Atrasados", Color(0xFFDC2626), Modifier.weight(1f))
-                Stat(resumo.vencemEm3Dias, "Vencem em até 3 dias", Color(0xFFD97706), Modifier.weight(1f))
-                Stat(resumo.pagos, "Pagos no mês", Color(0xFF0D9488), Modifier.weight(1f))
+                Stat(resumo.atrasados, "Atrasados", Color(0xFFDC2626), Modifier.weight(1f), 0)
+                Stat(resumo.vencemEm3Dias, "Vencem em até 3 dias", Color(0xFFD97706), Modifier.weight(1f), 70)
+                Stat(resumo.pagos, "Pagos no mês", Color(0xFF0D9488), Modifier.weight(1f), 140)
             }
             OutlinedTextField(
                 value = busca,
@@ -1570,7 +1660,7 @@ fun TelaInicio(
             )
             Row(
                 Modifier
-                    .padding(top = 14.dp, bottom = 16.dp)
+                    .padding(top = 8.dp, bottom = 10.dp)
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1593,7 +1683,7 @@ fun TelaInicio(
             CartaoAluno(
                 aluno = a,
                 status = s,
-                atrasoAnimacao = idx * 60,
+                atrasoAnimacao = atrasoCascata(idx),
                 aoCobrar = { aoCobrar(a) },
                 aoRecebi = { aoRecebi(a) },
                 aoDesfazer = { aoDesfazer(a) },
@@ -1620,9 +1710,10 @@ fun ColunaResumo(rotulo: String, valor: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun Stat(numero: Int, rotulo: String, cor: Color, modifier: Modifier) {
+fun Stat(numero: Int, rotulo: String, cor: Color, modifier: Modifier, atrasoMs: Int = 0) {
     Column(
         modifier
+            .subirAoEntrar(atrasoMs)
             .clip(RoundedCornerShape(18.dp))
             .background(Color.White)
             .border(1.dp, Borda, RoundedCornerShape(18.dp))
@@ -1635,24 +1726,32 @@ fun Stat(numero: Int, rotulo: String, cor: Color, modifier: Modifier) {
 
 @Composable
 fun Chip(texto: String, ativo: Boolean, aoClicar: () -> Unit) {
+    // transition: all .22s do antigo, alvo de toque de 48 dp com o
+    // visual do chip centrado dentro.
+    val fundo by animateColorAsState(
+        if (ativo) Marinho else Color.White, tween(220), label = "chipFundo",
+    )
+    val corTexto by animateColorAsState(
+        if (ativo) Color.White else Color(0xFF475569), tween(220), label = "chipTexto",
+    )
+    val corBorda by animateColorAsState(
+        if (ativo) Marinho else Color(0xFFE2E8F0), tween(220), label = "chipBorda",
+    )
     Box(
         Modifier
-            .clip(RoundedCornerShape(99.dp))
-            .background(if (ativo) Marinho else Color.White)
-            .border(
-                1.dp,
-                if (ativo) Marinho else Color(0xFFE2E8F0),
-                RoundedCornerShape(99.dp),
-            )
-            .clickable(role = Role.Button) { aoClicar() }
-            .padding(horizontal = 15.dp, vertical = 9.dp),
+            .heightIn(min = 48.dp)
+            .pressionavel { aoClicar() },
+        contentAlignment = Alignment.Center,
     ) {
-        TextoQualifica(
-            texto,
-            13,
-            FontWeight.Bold,
-            if (ativo) Color.White else Color(0xFF475569),
-        )
+        Box(
+            Modifier
+                .clip(RoundedCornerShape(99.dp))
+                .background(fundo)
+                .border(1.dp, corBorda, RoundedCornerShape(99.dp))
+                .padding(horizontal = 15.dp, vertical = 9.dp),
+        ) {
+            TextoQualifica(texto, 13, FontWeight.Bold, corTexto)
+        }
     }
 }
 
@@ -1666,13 +1765,19 @@ fun CartaoAluno(
     aoDesfazer: () -> Unit,
     aoEditar: () -> Unit,
 ) {
-    var entrou by remember { mutableStateOf(false) }
+    // Atraso negativo: fora dos primeiros visiveis, entra direto.
+    var entrou by remember { mutableStateOf(atrasoAnimacao < 0) }
     LaunchedEffect(Unit) {
-        delay(atrasoAnimacao.toLong())
+        if (atrasoAnimacao > 0) delay(atrasoAnimacao.toLong())
         entrou = true
     }
-    val alfa by animateFloatAsState(if (entrou) 1f else 0f, tween(450), label = "aluno")
-    val sobe by animateFloatAsState(if (entrou) 0f else 16f, tween(450), label = "sobe")
+    val curva = CubicBezierEasing(0.2f, 0.8f, 0.3f, 1f)
+    val alfa by animateFloatAsState(
+        if (entrou) 1f else 0f, tween(450, easing = curva), label = "aluno",
+    )
+    val sobe by animateFloatAsState(
+        if (entrou) 0f else 16f, tween(450, easing = curva), label = "sobe",
+    )
     Column(
         Modifier
             .fillMaxWidth()
@@ -1750,8 +1855,21 @@ fun Selo(status: Status) {
         TipoStatus.OK -> Color(0xFFCCFBF1) to Color(0xFF0F766E)
         TipoStatus.FUTURO -> Color(0xFFE0E7FF) to Color(0xFF3730A3)
     }
+    // pop do antigo: scale(.7) e fade em 350 ms com overshoot,
+    // de novo quando o status muda, como o render recriava o selo.
+    var entrou by remember(status.texto) { mutableStateOf(false) }
+    LaunchedEffect(status.texto) { entrou = true }
+    val curvaPop = CubicBezierEasing(0.2f, 0.9f, 0.3f, 1.4f)
+    val escalaSelo by animateFloatAsState(
+        if (entrou) 1f else 0.7f, tween(350, easing = curvaPop), label = "seloEscala",
+    )
+    val alfaSelo by animateFloatAsState(
+        if (entrou) 1f else 0f, tween(350, easing = curvaPop), label = "seloAlfa",
+    )
     Box(
         Modifier
+            .scale(escalaSelo)
+            .alpha(alfaSelo)
             .clip(RoundedCornerShape(99.dp))
             .background(fundo)
             .padding(horizontal = 9.dp, vertical = 6.dp),
@@ -1767,9 +1885,9 @@ fun Selo(status: Status) {
 fun BotaoWhats(modifier: Modifier, aoClicar: () -> Unit) {
     Box(
         modifier
+            .pressionavel { aoClicar() }
             .clip(RoundedCornerShape(13.dp))
             .background(VerdeWhats)
-            .clickable(role = Role.Button) { aoClicar() }
             .padding(vertical = 13.dp, horizontal = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -1857,10 +1975,10 @@ fun TelaForm(
             Box(
                 Modifier
                     .fillMaxWidth()
+                    .pressionavel { cursoAberto = true }
                     .clip(RoundedCornerShape(15.dp))
                     .background(Color.White)
                     .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(15.dp))
-                    .clickable(role = Role.Button) { cursoAberto = true }
                     .padding(15.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1899,10 +2017,10 @@ fun TelaForm(
             Box(
                 Modifier
                     .fillMaxWidth()
+                    .pressionavel { inicioAberto = true }
                     .clip(RoundedCornerShape(15.dp))
                     .background(Color.White)
                     .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(15.dp))
-                    .clickable(role = Role.Button) { inicioAberto = true }
                     .padding(15.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2130,9 +2248,9 @@ fun BotaoSeta(texto: String, ativa: Boolean, aoClicar: () -> Unit) {
         Modifier
             .size(52.dp)
             .alpha(if (ativa) 1f else 0.35f)
+            .pressionavel(habilitado = ativa) { aoClicar() }
             .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFFF1F5F9))
-            .clickable(enabled = ativa, role = Role.Button) { aoClicar() },
+            .background(Color(0xFFF1F5F9)),
         contentAlignment = Alignment.Center,
     ) {
         TextoQualifica(texto, 24, FontWeight.Bold)
@@ -2263,8 +2381,8 @@ fun Gaveta(
     }
     AnimatedVisibility(
         visible = aberta,
-        enter = slideInHorizontally(tween(300)) { it },
-        exit = slideOutHorizontally(tween(300)) { it },
+        enter = slideInHorizontally(tween(300, easing = CubicBezierEasing(0.32f, 0.72f, 0.24f, 1f))) { it },
+        exit = slideOutHorizontally(tween(300, easing = CubicBezierEasing(0.32f, 0.72f, 0.24f, 1f))) { it },
         modifier = Modifier.fillMaxSize(),
     ) {
         BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
@@ -2274,11 +2392,13 @@ fun Gaveta(
                 Modifier
                     .fillMaxHeight()
                     .width(larguraGaveta)
+                    .shadow(
+                        24.dp, RectangleShape, clip = false,
+                        ambientColor = Marinho.copy(alpha = 0.18f),
+                        spotColor = Marinho.copy(alpha = 0.18f),
+                    )
                     .background(Color.White)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) { }
+                    .consumirToque()
                     .verticalScroll(rememberScrollState())
                     .statusBarsPadding()
                     .navigationBarsPadding()
@@ -2333,10 +2453,10 @@ fun ItemMenu(
         Modifier
             .fillMaxWidth()
             .padding(bottom = 10.dp)
+            .pressionavel(habilitado = ativa) { aoClicar() }
             .clip(RoundedCornerShape(16.dp))
             .background(Fundo)
             .border(1.dp, Color(0xFFEEF2F7), RoundedCornerShape(16.dp))
-            .clickable(enabled = ativa, role = Role.Button) { aoClicar() }
             .padding(horizontal = 16.dp, vertical = 17.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -2364,18 +2484,26 @@ fun ItemMenu(
 @Composable
 fun CartaoAviso(
     aviso: AvisoCartao,
+    visivel: Boolean = true,
     aoFechar: () -> Unit,
     aoDescartar: () -> Unit,
     aoCompartilhar: () -> Unit,
 ) {
+    // Fade do veu em 220 ms e cartao subindo 24 dp em 250 ms,
+    // entrada e saida, como no antigo.
+    val subida by animateFloatAsState(
+        if (visivel) 0f else 24f,
+        tween(250, easing = CubicBezierEasing(0.2f, 0.8f, 0.3f, 1f)),
+        label = "avisoSubida",
+    )
     Box(
         Modifier
             .fillMaxSize()
             .background(Color(0xFF0F172A).copy(alpha = 0.45f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) { aoDescartar() },
+            .pointerInput(visivel) {
+                detectTapGestures(onTap = { if (visivel) aoDescartar() })
+            }
+            .consumirToque(),
     )
     Box(Modifier.fillMaxSize().navigationBarsPadding().imePadding(), contentAlignment = Alignment.BottomCenter) {
         Column(
@@ -2383,12 +2511,15 @@ fun CartaoAviso(
                 .widthIn(max = 560.dp)
                 .fillMaxWidth()
                 .padding(16.dp)
+                .offset(y = subida.dp)
+                .shadow(
+                    18.dp, RoundedCornerShape(20.dp), clip = false,
+                    ambientColor = Color(0xFF0F172A).copy(alpha = 0.28f),
+                    spotColor = Color(0xFF0F172A).copy(alpha = 0.28f),
+                )
                 .clip(RoundedCornerShape(20.dp))
                 .background(Color.White)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) { }
+                .consumirToque()
                 .padding(22.dp),
         ) {
             Box(
@@ -2415,34 +2546,36 @@ fun CartaoAviso(
                         "Compartilhar",
                         VerdeWhats,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
-                    ) { aoCompartilhar() }
+                    ) { if (visivel) aoCompartilhar() }
                     BotaoQualifica(
                         "Fechar",
                         Color(0xFFF1F5F9),
                         Marinho,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
-                    ) { aoFechar() }
+                    ) { if (visivel) aoFechar() }
                 } else if (aviso.acao != null) {
                     BotaoQualifica(
                         aviso.acao,
                         Azul,
                         modifier = Modifier.weight(1f),
                     ) {
-                        aoFechar()
-                        aviso.aoConfirmar?.invoke()
+                        if (visivel) {
+                            aoFechar()
+                            aviso.aoConfirmar?.invoke()
+                        }
                     }
                     BotaoQualifica(
                         "Cancelar",
                         Color(0xFFF1F5F9),
                         Marinho,
                         modifier = Modifier.weight(1f),
-                    ) { aoDescartar() }
+                    ) { if (visivel) aoDescartar() }
                 } else {
                     BotaoQualifica(
                         "Entendi",
                         Azul,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
-                    ) { aoFechar() }
+                    ) { if (visivel) aoFechar() }
                 }
             }
         }
@@ -2452,6 +2585,7 @@ fun CartaoAviso(
 @Composable
 fun CartaoEditarNome(
     nomeAtual: String,
+    visivel: Boolean = true,
     aoFechar: () -> Unit,
     aoSalvar: (String) -> Unit,
 ) {
@@ -2461,14 +2595,19 @@ fun CartaoEditarNome(
         delay(250)
         foco.requestFocus()
     }
+    val subida by animateFloatAsState(
+        if (visivel) 0f else 24f,
+        tween(250, easing = CubicBezierEasing(0.2f, 0.8f, 0.3f, 1f)),
+        label = "nomeSubida",
+    )
     Box(
         Modifier
             .fillMaxSize()
             .background(Marinho.copy(alpha = 0.45f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) { aoFechar() },
+            .pointerInput(visivel) {
+                detectTapGestures(onTap = { if (visivel) aoFechar() })
+            }
+            .consumirToque(),
     )
     Box(Modifier.fillMaxSize().navigationBarsPadding().imePadding(), contentAlignment = Alignment.BottomCenter) {
         Column(
@@ -2476,12 +2615,10 @@ fun CartaoEditarNome(
                 .widthIn(max = 480.dp)
                 .fillMaxWidth()
                 .padding(horizontal = 18.dp, vertical = 22.dp)
+                .offset(y = subida.dp)
                 .clip(RoundedCornerShape(24.dp))
                 .background(Color.White)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) { }
+                .consumirToque()
                 .padding(24.dp),
         ) {
             TextoQualifica("Seu nome", 20, FontWeight.ExtraBold)
@@ -2543,6 +2680,15 @@ fun PrimeiraVez(
     var nome by remember { mutableStateOf("") }
     var origemBotao by remember { mutableStateOf(Offset.Zero) }
     var tamanhoBotao by remember { mutableStateOf(IntSize.Zero) }
+    val focoPrimeiraVez = LocalFocusManager.current
+    // Isotipo surge como na abertura: 550 ms com leve overshoot.
+    var isotipoEntrou by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { isotipoEntrou = true }
+    val surgeIsotipo by animateFloatAsState(
+        if (isotipoEntrou) 1f else 0f,
+        tween(550, easing = CubicBezierEasing(0.2f, 0.9f, 0.3f, 1.2f)),
+        label = "isotipoPrimeiraVez",
+    )
     Column(
         Modifier
             .fillMaxSize()
@@ -2559,7 +2705,12 @@ fun PrimeiraVez(
         Image(
             painterResource(R.drawable.logo_isotipo),
             contentDescription = null,
-            modifier = Modifier.padding(bottom = 22.dp).size(76.dp),
+            modifier = Modifier
+                .padding(bottom = 22.dp)
+                .size(76.dp)
+                .offset(y = (14f * (1f - surgeIsotipo)).dp)
+                .scale(0.72f + 0.28f * surgeIsotipo)
+                .alpha(surgeIsotipo.coerceIn(0f, 1f)),
             contentScale = ContentScale.Fit,
         )
         TextoQualifica("Como você se chama?", 26, FontWeight.ExtraBold)
@@ -2593,6 +2744,7 @@ fun PrimeiraVez(
                             ),
                         )
                     } else {
+                        focoPrimeiraVez.clearFocus()
                         aoContinuar(n, origemBotao, tamanhoBotao)
                     }
                 },
@@ -2620,9 +2772,7 @@ fun PrimeiraVez(
                     origemBotao = it.positionInRoot()
                     tamanhoBotao = it.size
                 }
-                .clip(RoundedCornerShape(12.dp))
-                .background(Azul)
-                .clickable(role = Role.Button) {
+                .pressionavel(habilitado = !expandindo) {
                     val n = nome.trim()
                     if (n.isEmpty()) {
                         aoAviso(
@@ -2632,9 +2782,12 @@ fun PrimeiraVez(
                             ),
                         )
                     } else {
+                        focoPrimeiraVez.clearFocus()
                         aoContinuar(n, origemBotao, tamanhoBotao)
                     }
                 }
+                .clip(RoundedCornerShape(12.dp))
+                .background(Azul)
                 .padding(horizontal = 30.dp, vertical = 13.dp),
         ) {
             TextoQualifica("Continuar", 15, FontWeight.Bold, Color.White)
@@ -2781,42 +2934,61 @@ fun BemVindo(
 
 @Composable
 fun QuadradosSubindo() {
+    // Igual ao antigo: 14 quadrados em posicao, tamanho, cor, atraso,
+    // duracao e giro aleatorios, subindo 75% da altura da tela.
+    data class Quadrado(
+        val esquerdaPct: Float,
+        val tamanho: Float,
+        val verde: Boolean,
+        val atrasoMs: Long,
+        val duracaoMs: Int,
+        val giro: Float,
+    )
     val quadrados = remember {
         List(14) {
-            Triple(
-                (4 + (it * 37 % 92)).toFloat(),
-                6f + (it * 13 % 14),
-                it % 2 == 0,
+            Quadrado(
+                esquerdaPct = 4f + Random.nextFloat() * 92f,
+                tamanho = 6f + Random.nextFloat() * 13f,
+                verde = Random.nextFloat() < 0.55f,
+                atrasoMs = 380L + (Random.nextFloat() * 650f).toLong(),
+                duracaoMs = 1900 + (Random.nextFloat() * 900f).toInt(),
+                giro = Random.nextFloat() * 160f - 80f,
             )
         }
     }
-    Box(Modifier.fillMaxSize()) {
-        quadrados.forEachIndexed { i, (esquerda, tamanho, verde) ->
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        quadrados.forEach { q ->
             val progresso = remember { Animatable(0f) }
             LaunchedEffect(Unit) {
-                delay(380L + i * 90L)
-                progresso.animateTo(1f, tween(2200))
+                delay(q.atrasoMs)
+                progresso.animateTo(
+                    1f,
+                    tween(q.duracaoMs, easing = CubicBezierEasing(0.2f, 0.7f, 0.3f, 1f)),
+                )
             }
+            val p = progresso.value
             Box(
                 Modifier
                     .align(Alignment.BottomStart)
                     .offset(
-                        x = (esquerda * 4).dp,
-                        y = (-progresso.value * 700).dp,
+                        x = maxWidth * (q.esquerdaPct / 100f),
+                        y = -maxHeight * 0.75f * p,
                     )
-                    .size(tamanho.dp)
+                    .size(q.tamanho.dp)
                     .alpha(
                         when {
-                            progresso.value < 0.18f -> progresso.value / 0.18f * 0.95f
-                            else -> (1f - progresso.value) * 0.95f
+                            p < 0.18f -> p / 0.18f * 0.95f
+                            else -> (1f - p) / 0.82f * 0.95f
                         },
                     )
                     .background(
-                        if (verde) VerdeAzulado else Color(0xFFBFDBFE).copy(alpha = 0.85f),
+                        if (q.verde) {
+                            VerdeAzulado
+                        } else {
+                            Color(0xFFBFDBFE).copy(alpha = 0.85f)
+                        },
                     )
-                    .graphicsLayer {
-                        rotationZ = progresso.value * (if (i % 2 == 0) 120f else -120f)
-                    },
+                    .graphicsLayer { rotationZ = p * q.giro },
             )
         }
     }
