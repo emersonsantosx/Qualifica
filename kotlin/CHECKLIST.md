@@ -297,3 +297,35 @@ Frente build/manifesto/testes. Mesma versao, mesma identidade.
   acessibilidade ativa; aviso nao some sozinho com ela
 - [ ] Blur so da faixa do cabecalho; animacoes na camada
   grafica sem recompor a cada quadro
+
+## Sexta passada (2027-01-01, mesma 2.0.0)
+
+### Dados, migracao e avisos (sexta passada)
+- [ ] Importacao recusa lixo depois do objeto e aninhamento
+  extremo sem derrubar; backup em outra codificacao recusado
+  sem quebrar nomes/cursos em silencio
+- [ ] Arquivo proprio com teto de leitura de 16 MiB; valor nao
+  finito nao derruba gravar/exportar; aparo nao parte emoji
+- [ ] Mensagem substitui em uma passagem so; valor com espaco
+  inquebravel le certo; WhatsApp normaliza digitos de outro
+  alfabeto para 0-9
+- [ ] Sentinela da migracao reconhece null/undefined com
+  espacos; marcadores protegidos contra tipo torto
+- [ ] Cadastro duplicado identico avisa uma vez e receiver
+  valida pelo duplicado sem pagar; receivers sob a trava unica
+- [ ] Renovacao silenciosa reagendada mesmo sem ler os dados;
+  permissoes e jaAvisados protegidos contra excecao
+
+### Interface (sexta passada)
+- [ ] Tela abaixo do cabecalho desenhada de verdade no
+  Android 12+ (drawContent + faixa gravada so para o blur)
+- [ ] Blur com saturacao 1,8 igual ao saturate(180%) antigo
+- [ ] Aviso acima da abertura; gaveta desliza a propria largura
+- [ ] Rolagem de aviso/nome chaveada por abertura; gaveta
+  mantem rolagem; importar limpa busca/filtro e volta ao topo
+- [ ] Toque duplo Salvar/Excluir nao cai no +; busca aparada;
+  valor das configuracoes com teto
+- [ ] TalkBack le cabecalho primeiro; historico com entrada e
+  dados congelados na abertura
+- [ ] Busca sem acento uma vez por dados; animacoes na camada
+  grafica; fidelidade de tamanhos/tracking do CSS antigo
