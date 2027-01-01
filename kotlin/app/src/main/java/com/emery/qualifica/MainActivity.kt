@@ -39,6 +39,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -88,6 +89,8 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -206,6 +209,8 @@ fun AppQualifica(
     var editandoNome by remember { mutableStateOf(false) }
     var primeiraVez by remember { mutableStateOf(false) }
     var bemVindo by remember { mutableStateOf<String?>(null) }
+    var origemBemVindo by remember { mutableStateOf(Offset.Zero) }
+    var tamanhoBotaoBemVindo by remember { mutableStateOf(IntSize.Zero) }
     var abertura by remember { mutableStateOf(true) }
     var editando by remember { mutableIntStateOf(-1) }
     var ultimoBackup by remember { mutableStateOf<String?>(null) }
@@ -513,21 +518,25 @@ fun AppQualifica(
             }
             if (primeiraVez) {
                 PrimeiraVez(
-                    aoContinuar = { nome, origem ->
+                    expandindo = bemVindo != null,
+                    aoContinuar = { nome, origem, tamanho ->
                         d.nomeUsuario = nome
                         gravar()
+                        origemBemVindo = origem
+                        tamanhoBotaoBemVindo = tamanho
                         bemVindo = nome
-                        primeiraVez = false
                     },
                     aoAviso = { aviso = it },
                 )
             }
-            AnimatedVisibility(
-                visible = bemVindo != null,
-                enter = fadeIn(tween(250)),
-                exit = fadeOut(tween(400)),
-            ) {
-                BemVindo(bemVindo ?: "") { bemVindo = null }
+            if (bemVindo != null) {
+                BemVindo(
+                    nome = bemVindo ?: "",
+                    origem = origemBemVindo,
+                    tamanhoBotao = tamanhoBotaoBemVindo,
+                    aoEsconderPrimeiraVez = { primeiraVez = false },
+                    aoTerminar = { bemVindo = null },
+                )
             }
         }
         aviso?.let { a ->
@@ -1980,11 +1989,13 @@ fun CartaoEditarNome(
 
 @Composable
 fun PrimeiraVez(
-    aoContinuar: (String, Offset) -> Unit,
+    expandindo: Boolean,
+    aoContinuar: (String, Offset, IntSize) -> Unit,
     aoAviso: (AvisoCartao) -> Unit,
 ) {
     var nome by remember { mutableStateOf("") }
     var origemBotao by remember { mutableStateOf(Offset.Zero) }
+    var tamanhoBotao by remember { mutableStateOf(IntSize.Zero) }
     Column(
         Modifier
             .fillMaxSize()
@@ -2034,7 +2045,7 @@ fun PrimeiraVez(
                             ),
                         )
                     } else {
-                        aoContinuar(n, origemBotao)
+                        aoContinuar(n, origemBotao, tamanhoBotao)
                     }
                 },
             ),
@@ -2056,7 +2067,11 @@ fun PrimeiraVez(
         Spacer(Modifier.height(16.dp))
         Box(
             Modifier
-                .onGloballyPositioned { origemBotao = it.positionInRoot() }
+                .alpha(if (expandindo) 0f else 1f)
+                .onGloballyPositioned {
+                    origemBotao = it.positionInRoot()
+                    tamanhoBotao = it.size
+                }
                 .clip(RoundedCornerShape(12.dp))
                 .background(Azul)
                 .clickable(role = Role.Button) {
@@ -2069,7 +2084,7 @@ fun PrimeiraVez(
                             ),
                         )
                     } else {
-                        aoContinuar(n, origemBotao)
+                        aoContinuar(n, origemBotao, tamanhoBotao)
                     }
                 }
                 .padding(horizontal = 30.dp, vertical = 13.dp),
@@ -2079,54 +2094,139 @@ fun PrimeiraVez(
     }
 }
 
+// Geometria da expansao do Bem-vindo, igual ao Cordova: o retangulo
+// nasce no botao Continuar (raio 12) e abre ate a tela inteira (raio 0)
+// em 620 ms com cubic-bezier(.2,0,0,1).
+fun retanguloExpansao(
+    progresso: Float,
+    origem: Offset,
+    tamanhoBotao: IntSize,
+    larguraTela: Float,
+    alturaTela: Float,
+): Pair<Rect, Float> {
+    val p = progresso.coerceIn(0f, 1f)
+    fun interpolar(de: Float, para: Float) = de + (para - de) * p
+    val retangulo = Rect(
+        left = interpolar(origem.x, 0f),
+        top = interpolar(origem.y, 0f),
+        right = interpolar(origem.x + tamanhoBotao.width, larguraTela),
+        bottom = interpolar(origem.y + tamanhoBotao.height, alturaTela),
+    )
+    return retangulo to interpolar(12f, 0f)
+}
+
 @Composable
-fun BemVindo(nome: String, aoTerminar: () -> Unit) {
-    var entrou by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        entrou = true
-        delay(2700)
-        aoTerminar()
-    }
-    val alfaTitulo by animateFloatAsState(if (entrou) 1f else 0f, tween(500), label = "titulo")
+fun BemVindo(
+    nome: String,
+    origem: Offset,
+    tamanhoBotao: IntSize,
+    aoEsconderPrimeiraVez: () -> Unit,
+    aoTerminar: () -> Unit,
+) {
+    // Tempos do antigo: expansao 620 ms a partir do botao, titulo e nome
+    // entram aos 580 ms (nome com atraso de 420 ms), quadrados sobem,
+    // saida em fade de 400 ms comecando 2,1 s depois do texto.
+    val expansao = remember { Animatable(0f) }
+    var textoVisivel by remember { mutableStateOf(false) }
     var nomeVisivel by remember { mutableStateOf(false) }
+    var saindo by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
+        expansao.animateTo(1f, tween(620, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)))
+    }
+    LaunchedEffect(Unit) {
+        delay(580)
+        textoVisivel = true
         delay(420)
         nomeVisivel = true
+        delay(1680)
+        aoEsconderPrimeiraVez()
+        saindo = true
+        delay(420)
+        aoTerminar()
     }
-    val alfaNome by animateFloatAsState(if (nomeVisivel) 1f else 0f, tween(500), label = "nome")
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(
-                Brush.linearGradient(listOf(Marinho, Azul)),
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        // Anel verde-azulado no canto e quadrados subindo, como no atual.
+    val alfaTitulo by animateFloatAsState(
+        if (textoVisivel) 1f else 0f,
+        tween(500, easing = CubicBezierEasing(0.2f, 0.8f, 0.3f, 1f)),
+        label = "titulo",
+    )
+    val alfaNome by animateFloatAsState(
+        if (nomeVisivel) 1f else 0f,
+        tween(500, easing = CubicBezierEasing(0.2f, 0.8f, 0.3f, 1f)),
+        label = "nome",
+    )
+    val alfaSaida by animateFloatAsState(
+        if (saindo) 0f else 1f,
+        tween(400),
+        label = "saidaBemVindo",
+    )
+    val densidade = LocalDensity.current
+    BoxWithConstraints(Modifier.fillMaxSize().alpha(alfaSaida)) {
+        val larguraPx = with(densidade) { maxWidth.toPx() }
+        val alturaPx = with(densidade) { maxHeight.toPx() }
+        val (retangulo, raioPx) = retanguloExpansao(
+            expansao.value,
+            origem,
+            tamanhoBotao,
+            larguraPx,
+            alturaPx,
+        )
         Box(
             Modifier
-                .align(Alignment.BottomEnd)
-                .offset(x = 70.dp, y = 70.dp)
-                .size(230.dp)
-                .border(34.dp, VerdeAzulado.copy(alpha = 0.20f), CircleShape),
-        )
-        QuadradosSubindo()
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            TextoQualifica(
-                "BEM-VINDO",
-                15,
-                FontWeight.Bold,
-                Color(0xFFBFDBFE),
-                Modifier.alpha(alfaTitulo),
-                espacamento = 3.3f,
+                .offset(
+                    x = with(densidade) { retangulo.left.toDp() },
+                    y = with(densidade) { retangulo.top.toDp() },
+                )
+                .size(
+                    width = with(densidade) { retangulo.width.toDp() },
+                    height = with(densidade) { retangulo.height.toDp() },
+                )
+                .clip(RoundedCornerShape(with(densidade) { raioPx.toDp() }))
+                .background(
+                    Brush.linearGradient(
+                        0f to Marinho,
+                        0.7f to Azul,
+                        start = Offset.Zero,
+                        end = Offset(retangulo.width * 0.36f, retangulo.height),
+                    ),
+                ),
+        ) {
+            // Anel verde-azulado no canto, como no atual.
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .offset(x = 70.dp, y = 70.dp)
+                    .size(230.dp)
+                    .border(34.dp, VerdeAzulado.copy(alpha = 0.20f), CircleShape),
             )
-            TextoQualifica(
-                nome,
-                36,
-                FontWeight.ExtraBold,
-                Color.White,
-                Modifier.padding(top = 10.dp).alpha(alfaNome),
-            )
+            if (textoVisivel) QuadradosSubindo()
+        }
+        if (textoVisivel) {
+            Column(
+                Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                TextoQualifica(
+                    "BEM-VINDO",
+                    15,
+                    FontWeight.Bold,
+                    Color(0xFFBFDBFE),
+                    Modifier
+                        .offset(y = (16f * (1f - alfaTitulo)).dp)
+                        .alpha(alfaTitulo),
+                    espacamento = 3.3f,
+                )
+                TextoQualifica(
+                    nome,
+                    36,
+                    FontWeight.ExtraBold,
+                    Color.White,
+                    Modifier
+                        .padding(top = 10.dp)
+                        .offset(y = (16f * (1f - alfaNome)).dp)
+                        .alpha(alfaNome),
+                )
+            }
         }
     }
 }

@@ -4,6 +4,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.IntSize
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.YearMonth
@@ -222,5 +224,26 @@ class QualificaTest {
             mensagemCobranca(d, aluno(10), LocalDate.of(2027, 1, 7))
                 .contains("R$ 1.500,00"),
         )
+    }
+
+    @Test
+    fun expansaoBemVindoNasceNoBotaoEAabreATela() {
+        val origem = Offset(120f, 700f)
+        val botao = IntSize(180, 52)
+        val (inicio, raioInicio) = retanguloExpansao(0f, origem, botao, 411f, 891f)
+        assertEquals(120f, inicio.left, 0.001f)
+        assertEquals(700f, inicio.top, 0.001f)
+        assertEquals(300f, inicio.right, 0.001f)
+        assertEquals(752f, inicio.bottom, 0.001f)
+        assertEquals(12f, raioInicio, 0.001f)
+        val (fim, raioFim) = retanguloExpansao(1f, origem, botao, 411f, 891f)
+        assertEquals(0f, fim.left, 0.001f)
+        assertEquals(0f, fim.top, 0.001f)
+        assertEquals(411f, fim.right, 0.001f)
+        assertEquals(891f, fim.bottom, 0.001f)
+        assertEquals(0f, raioFim, 0.001f)
+        val (meio, _) = retanguloExpansao(0.5f, origem, botao, 411f, 891f)
+        assertEquals(60f, meio.left, 0.001f)
+        assertEquals(350f, meio.top, 0.001f)
     }
 }
