@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -130,6 +131,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import java.io.File
@@ -177,6 +179,7 @@ data class AvisoCartao(
 
 class MainActivity : ComponentActivity() {
     private var pedidoInicio by mutableStateOf(false)
+    private var retornoConfig by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -199,9 +202,15 @@ class MainActivity : ComponentActivity() {
                 AppQualifica(
                     pedidoInicio = pedidoInicio,
                     aoConsumirPedidoInicio = { pedidoInicio = false },
+                    retornoConfig = retornoConfig,
                 )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        retornoConfig++
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -250,6 +259,7 @@ class RascunhoConfig(
 fun AppQualifica(
     pedidoInicio: Boolean = false,
     aoConsumirPedidoInicio: () -> Unit = {},
+    retornoConfig: Int = 0,
 ) {
     val ctx = LocalContext.current
     var dados by remember { mutableStateOf<Dados?>(null) }
@@ -269,6 +279,10 @@ fun AppQualifica(
     var aberturaPronta by remember { mutableStateOf(false) }
     var jaAvaliouPrimeiraVez by remember { mutableStateOf(false) }
     var jaMostrouPermissao by remember { mutableStateOf(false) }
+    var jaMostrouExato by remember { mutableStateOf(false) }
+    var aguardandoExato by remember { mutableStateOf(false) }
+    var aguardandoNotifConfig by remember { mutableStateOf(false) }
+    var revisaoPermissao by remember { mutableIntStateOf(0) }
     var rascunhoAluno by remember { mutableStateOf<RascunhoAluno?>(null) }
     var rascunhoConfig by remember { mutableStateOf<RascunhoConfig?>(null) }
     var buscaInicio by remember { mutableStateOf("") }
@@ -383,31 +397,120 @@ fun AppQualifica(
         }
     }
 
-    // Permissao de notificacao pedida com explicacao no app, uma vez.
+    // Permissoes pedidas com explicacao no app, sem insistir a cada
+    // abertura: recusar no cartao ou no pedido do sistema fica guardado.
+    // Negacao definitiva de notificacao leva as configuracoes do
+    // celular, porque o sistema nao mostra o pedido de novo.
     val pedirNotif = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { ok ->
-        if (ok) dados?.let { agendarAvisos(ctx, it) }
+        if (ok) {
+            dados?.let { agendarAvisos(ctx, it) }
+        } else {
+            marcarPermissaoRecusada(ctx, "notificacao")
+        }
+        revisaoPermissao++
     }
-    LaunchedEffect(dados, abertura, primeiraVez, bemVindo, aviso) {
+    // Voltou das configuracoes: concedeu, reagenda; continuou negado,
+    // guarda a recusa e nao pergunta de novo na proxima abertura.
+    LaunchedEffect(retornoConfig) {
+        if (aguardandoExato) {
+            aguardandoExato = false
+            if (podeAlarmeExato(ctx)) {
+                dados?.let { agendarAvisos(ctx, it) }
+            } else {
+                marcarPermissaoRecusada(ctx, "alarmeExato")
+            }
+        }
+        if (aguardandoNotifConfig) {
+            aguardandoNotifConfig = false
+            val concedida = Build.VERSION.SDK_INT < 33 ||
+                ContextCompat.checkSelfPermission(
+                    ctx,
+                    Manifest.permission.POST_NOTIFICATIONS,
+                ) == PackageManager.PERMISSION_GRANTED
+            if (concedida) {
+                dados?.let { agendarAvisos(ctx, it) }
+            } else {
+                marcarPermissaoRecusada(ctx, "notificacao")
+            }
+            revisaoPermissao++
+        }
+    }
+    LaunchedEffect(
+        dados,
+        abertura,
+        primeiraVez,
+        bemVindo,
+        aviso,
+        revisaoPermissao,
+        retornoConfig,
+    ) {
         if (dados == null || abertura || primeiraVez || bemVindo != null ||
-            aviso != null || jaMostrouPermissao
+            aviso != null
         ) {
             return@LaunchedEffect
         }
-        if (Build.VERSION.SDK_INT >= 33 &&
+        val notifConcedida = Build.VERSION.SDK_INT < 33 ||
             ContextCompat.checkSelfPermission(
                 ctx,
                 Manifest.permission.POST_NOTIFICATIONS,
-            ) != PackageManager.PERMISSION_GRANTED
+            ) == PackageManager.PERMISSION_GRANTED
+        if (!notifConcedida && !jaMostrouPermissao &&
+            !permissaoRecusada(ctx, "notificacao")
         ) {
             jaMostrouPermissao = true
+            val atividade = ctx as? ComponentActivity
+            val definitiva = permissaoJaPedida(ctx, "notificacao") &&
+                atividade != null &&
+                !ActivityCompat.shouldShowRequestPermissionRationale(
+                    atividade,
+                    Manifest.permission.POST_NOTIFICATIONS,
+                )
             aviso = AvisoCartao(
                 "Avisos de vencimento",
-                "Para avisar 3 dias antes, no dia e 1 dia depois do vencimento, " +
-                    "o aplicativo precisa da permissão de notificações.",
+                if (definitiva) {
+                    "Para avisar 3 dias antes, no dia e 1 dia depois do " +
+                        "vencimento, permita as notificações do Qualifica " +
+                        "nas configurações do celular."
+                } else {
+                    "Para avisar 3 dias antes, no dia e 1 dia depois do " +
+                        "vencimento, o aplicativo precisa da permissão " +
+                        "de notificações."
+                },
+                acao = if (definitiva) "Abrir configurações" else "Permitir",
+                aoConfirmar = {
+                    if (definitiva) {
+                        aguardandoNotifConfig = true
+                        abrirConfigNotificacoes(ctx)
+                    } else {
+                        marcarPermissaoPedida(ctx, "notificacao")
+                        pedirNotif.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                },
+                aoDescartar = { marcarPermissaoRecusada(ctx, "notificacao") },
+            )
+            return@LaunchedEffect
+        }
+        // Alarme exato (Android 12+): sem ele o aviso das 6h pode atrasar.
+        // Explica no app e abre a tela do sistema; conceder reagenda pelo
+        // AlarmeExatoReceiver, recusar fica guardado.
+        if (notifConcedida && Build.VERSION.SDK_INT >= 31 &&
+            !podeAlarmeExato(ctx) && !jaMostrouExato &&
+            !permissaoRecusada(ctx, "alarmeExato")
+        ) {
+            jaMostrouExato = true
+            aviso = AvisoCartao(
+                "Avisos na hora certa",
+                "Para os avisos de vencimento chegarem às 6h em ponto, " +
+                    "permita alarmes e lembretes do Qualifica na tela " +
+                    "seguinte. Sem isso o aviso pode atrasar.",
                 acao = "Permitir",
-                aoConfirmar = { pedirNotif.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                aoConfirmar = {
+                    aguardandoExato = true
+                    abrirConfigAlarmeExato(ctx)
+                },
+                aoDescartar = { marcarPermissaoRecusada(ctx, "alarmeExato") },
             )
         }
     }
@@ -817,6 +920,50 @@ fun AppQualifica(
     }
 }
 
+
+fun abrirConfigNotificacoes(ctx: android.content.Context) {
+    try {
+        ctx.startActivity(
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName),
+        )
+    } catch (e: Exception) {
+        runCatching {
+            ctx.startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + ctx.packageName),
+                ),
+            )
+        }
+    }
+}
+
+fun abrirConfigAlarmeExato(ctx: android.content.Context) {
+    try {
+        ctx.startActivity(
+            Intent(
+                Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                Uri.parse("package:" + ctx.packageName),
+            ),
+        )
+    } catch (e: Exception) {
+        runCatching {
+            ctx.startActivity(
+                Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM),
+            )
+        }.onFailure {
+            runCatching {
+                ctx.startActivity(
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:" + ctx.packageName),
+                    ),
+                )
+            }
+        }
+    }
+}
 
 fun abrirWhats(ctx: android.content.Context, dados: Dados, a: Aluno): Boolean {
     val texto = mensagemCobranca(dados, a)
