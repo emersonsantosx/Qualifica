@@ -29,19 +29,22 @@ fun gravarDados(ctx: Context, dados: Dados) {
     val f = arquivoDados(ctx)
     val tmp = File(ctx.filesDir, "$ARQUIVO.tmp")
     tmp.writeText(dadosParaJson(dados))
-    tmp.renameTo(f)
+    if (!tmp.renameTo(f)) {
+        tmp.copyTo(f, overwrite = true)
+        tmp.delete()
+    }
     agendarAvisos(ctx, dados)
 }
 
 // Le o localStorage antigo. Chama aoMigrar com os dados ou null. Nao apaga
 // nada da origem: se algo der errado, o backup importavel continua sendo
 // a rede de seguranca, como combinado antes de instalar por cima.
-fun migrarDoCordova(ctx: Context, aoMigrar: (Dados?) -> Unit) {
+fun migrarDoCordova(ctx: Context, aoMigrar: (Dados?, Boolean) -> Unit) {
     var respondeu = false
-    fun responder(d: Dados?) {
+    fun responder(d: Dados?, confirmado: Boolean) {
         if (!respondeu) {
             respondeu = true
-            aoMigrar(d)
+            aoMigrar(d, confirmado)
         }
     }
     try {
@@ -58,17 +61,30 @@ fun migrarDoCordova(ctx: Context, aoMigrar: (Dados?) -> Unit) {
                     } catch (e: Exception) {
                         null
                     }
-                    responder(texto?.let { dadosDeJson(it) })
+                    // texto null = localStorage vazio confirmado;
+                    // texto ilegivel = nao confirmado, nao gravar vazio.
+                    if (texto == null) responder(null, true)
+                    else responder(dadosDeJson(texto), dadosDeJson(texto) != null)
                     web.destroy()
                 }
             }
         }
-        // Mesma origem do Cordova: file:///android_asset/www/index.html
-        web.loadUrl("file:///android_asset/www/index.html")
+        // Mesma origem do Cordova, sem depender do asset existir no
+        // APK novo: a base define a origem do localStorage antigo.
+        web.loadDataWithBaseURL(
+            "file:///android_asset/www/",
+            "<html><body></body></html>",
+            "text/html",
+            "utf-8",
+            null,
+        )
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-            responder(null)
+            if (!respondeu) {
+                responder(null, false)
+                web.destroy()
+            }
         }, 4000)
     } catch (e: Exception) {
-        responder(null)
+        responder(null, false)
     }
 }

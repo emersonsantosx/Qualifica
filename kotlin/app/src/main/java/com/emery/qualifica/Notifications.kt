@@ -96,9 +96,11 @@ private fun intentAviso(ctx: Context, aviso: Aviso): PendingIntent {
 fun agendarAvisos(ctx: Context, dados: Dados) {
     criarCanalAvisos(ctx)
     val am = ctx.getSystemService(AlarmManager::class.java) ?: return
-    // Cancela a faixa de ids que o app usa antes de reagendar, igual ao
-    // cancelAll do plugin Cordova.
-    for (id in 1000..1000 + dados.alunos.size * 100 + 100) {
+    // Cancela os ids agendados da vez anterior, guardados em
+    // preferencias: excluir aluno nao deixa aviso orfao para tras.
+    val prefs = ctx.getSharedPreferences("avisos", Context.MODE_PRIVATE)
+    val anteriores = prefs.getStringSet("ids", emptySet()) ?: emptySet()
+    for (id in anteriores.mapNotNull { it.toIntOrNull() }) {
         val pi = PendingIntent.getBroadcast(
             ctx,
             id,
@@ -111,7 +113,9 @@ fun agendarAvisos(ctx: Context, dados: Dados) {
         }
     }
     val podeExato = Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()
-    for (aviso in avisosPara(dados)) {
+    val novos = avisosPara(dados)
+    prefs.edit().putStringSet("ids", novos.map { it.id.toString() }.toSet()).apply()
+    for (aviso in novos) {
         val millis = aviso.quando.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
         try {
             if (podeExato) {

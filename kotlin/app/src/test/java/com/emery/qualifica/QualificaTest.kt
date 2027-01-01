@@ -152,6 +152,17 @@ class QualificaTest {
     }
 
     @Test
+    fun mensagemDia31EmFevereiro() {
+        val texto = mensagemCobranca(Dados(), aluno(31), LocalDate.of(2027, 2, 20))
+        assertTrue(texto.contains("dia 28/02"))
+    }
+
+    @Test
+    fun valorComMilhar() {
+        assertEquals("R$ 1.500,00", fmtValor(1500.0))
+    }
+
+    @Test
     fun valorCampo() {
         assertEquals(150.0, parseValor("150"), 0.001)
         assertEquals(150.5, parseValor("150,50"), 0.001)

@@ -57,7 +57,7 @@ fun valorDoAluno(dados: Dados, a: Aluno): Double =
     dados.valores[a.curso] ?: dados.valores[CURSO_BASICA] ?: 0.0
 
 fun fmtValor(v: Double): String =
-    "R$ " + String.format(Locale.US, "%.2f", v).replace(".", ",")
+    "R$ " + String.format(PT_BR, "%,.2f", v)
 
 enum class TipoStatus { ATRASO, AVISO, FUTURO, OK }
 
@@ -112,7 +112,7 @@ fun mensagemCobranca(dados: Dados, a: Aluno, hoje: LocalDate = LocalDate.now()):
     val mesRef =
         if (a.inicio.isNotEmpty() && chaveMes(hoje) < a.inicio) YearMonth.parse(a.inicio)
         else YearMonth.from(hoje)
-    val venc = "%02d/%02d".format(a.dia, mesRef.monthValue)
+    val venc = "%02d/%02d".format(dataVencimento(a, mesRef).dayOfMonth, mesRef.monthValue)
     val dif = ChronoUnit.DAYS.between(hoje, dataVencimento(a, mesRef))
     val modelo = when {
         dif > 0 -> dados.msgAntes
@@ -196,7 +196,7 @@ fun dadosDeJson(texto: String): Dados? {
     }
     val valorAntigo = if (o.has("valor")) o.optDouble("valor", 0.0) else 0.0
     if (o.has("valores") && !o.isNull("valores")) {
-        val v = o.getJSONObject("valores")
+        val v = o.optJSONObject("valores") ?: return null
         d.valores.clear()
         val chaves = v.keys()
         while (chaves.hasNext()) {
@@ -214,13 +214,13 @@ fun dadosDeJson(texto: String): Dados? {
         d.valores[CURSO_AVANCADA] = valorAntigo
     }
     if (o.has("msgs") && !o.isNull("msgs")) {
-        val m = o.getJSONObject("msgs")
+        val m = o.optJSONObject("msgs") ?: return null
         d.msgAntes = m.optString("antes", MSG_ANTES_PADRAO)
         d.msgHoje = m.optString("hoje", MSG_HOJE_PADRAO)
         d.msgDepois = m.optString("depois", MSG_DEPOIS_PADRAO)
     }
     for (i in 0 until arr.length()) {
-        val aj = arr.optJSONObject(i) ?: continue
+        val aj = arr.optJSONObject(i) ?: return null
         val pagos = mutableMapOf<String, String>()
         val pj = aj.optJSONObject("pagos")
         if (pj != null) {
@@ -230,6 +230,11 @@ fun dadosDeJson(texto: String): Dados? {
                 pagos[k] = pj.optString(k)
             }
         }
+        val inicioLido = aj.optString("inicio")
+        if (inicioLido.isNotEmpty() &&
+            runCatching { YearMonth.parse(inicioLido) }.isFailure
+        ) return null
+        if (aj.has("pagos") && !aj.isNull("pagos") && pj == null) return null
         d.alunos.add(
             Aluno(
                 nome = aj.optString("nome"),
@@ -237,7 +242,7 @@ fun dadosDeJson(texto: String): Dados? {
                 whats = aj.optString("whats"),
                 curso = aj.optString("curso", CURSO_BASICA),
                 dia = aj.optInt("dia", 10).coerceIn(1, 31),
-                inicio = aj.optString("inicio"),
+                inicio = inicioLido,
                 pagos = pagos,
             ),
         )

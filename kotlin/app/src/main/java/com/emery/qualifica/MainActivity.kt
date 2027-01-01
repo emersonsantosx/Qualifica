@@ -80,6 +80,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -88,10 +89,17 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -113,6 +121,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
+import java.text.Normalizer
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
@@ -195,10 +204,12 @@ fun AppQualifica() {
             dados = salvo
             agendarAvisos(ctx, salvo)
         } else {
-            migrarDoCordova(ctx) { migrado ->
+            migrarDoCordova(ctx) { migrado, confirmado ->
                 val d = migrado ?: Dados()
                 dados = d
-                gravarDados(ctx, d)
+                // Se a leitura antiga falhou, nao grava vazio por cima:
+                // a proxima abertura tenta migrar de novo.
+                if (confirmado) gravarDados(ctx, d)
             }
         }
     }
@@ -223,8 +234,10 @@ fun AppQualifica() {
     ) { ok ->
         if (ok) dados?.let { agendarAvisos(ctx, it) }
     }
-    LaunchedEffect(dados) {
-        if (dados == null) return@LaunchedEffect
+    LaunchedEffect(dados, abertura, primeiraVez, bemVindo) {
+        if (dados == null || abertura || primeiraVez || bemVindo != null) {
+            return@LaunchedEffect
+        }
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(
                 ctx,
@@ -250,6 +263,9 @@ fun AppQualifica() {
                 ?.bufferedReader()?.readText() ?: throw IllegalStateException()
             val novo = dadosDeJson(texto) ?: throw IllegalStateException()
             dados = novo
+            tela = Tela.INICIO
+            editando = -1
+            menuAberto = false
             gravarDados(ctx, novo)
             versao++
             aviso = AvisoCartao(
@@ -314,7 +330,7 @@ fun AppQualifica() {
     Box(Modifier.fillMaxSize().background(Fundo)) {
         val d = dados
         if (d != null) {
-            androidx.compose.runtime.key(versao) {
+            if (versao >= 0) { // recompoe sem resetar busca, filtro e rolagem
                 Column(Modifier.fillMaxSize().statusBarsPadding()) {
                     TopoApp(
                         nomeUsuario = d.nomeUsuario,
@@ -333,7 +349,14 @@ fun AppQualifica() {
                             Tela.INICIO -> TelaInicio(
                                 dados = d,
                                 aoHistorico = { tela = Tela.HISTORICO },
-                                aoCobrar = { a -> abrirWhats(ctx, d, a) },
+                                aoCobrar = { a ->
+                                    if (!abrirWhats(ctx, d, a)) {
+                                        aviso = AvisoCartao(
+                                            "WhatsApp não encontrado",
+                                            "Não foi possível abrir o WhatsApp neste celular.",
+                                        )
+                                    }
+                                },
                                 aoRecebi = { a ->
                                     a.pagos[chaveMes(LocalDate.now())] =
                                         Instant.now().toString()
@@ -367,6 +390,7 @@ fun AppQualifica() {
                                         acao = "Excluir",
                                         aoConfirmar = {
                                             d.alunos.removeAt(editando)
+                                            editando = -1
                                             gravar()
                                             tela = Tela.INICIO
                                         },
@@ -432,8 +456,12 @@ fun AppQualifica() {
                     aoAviso = { aviso = it },
                 )
             }
-            bemVindo?.let { nome ->
-                BemVindo(nome) { bemVindo = null }
+            AnimatedVisibility(
+                visible = bemVindo != null,
+                enter = fadeIn(tween(250)),
+                exit = fadeOut(tween(400)),
+            ) {
+                BemVindo(bemVindo ?: "") { bemVindo = null }
             }
         }
         aviso?.let { a ->
@@ -453,13 +481,18 @@ fun AppQualifica() {
 }
 
 
-fun abrirWhats(ctx: android.content.Context, dados: Dados, a: Aluno) {
+fun abrirWhats(ctx: android.content.Context, dados: Dados, a: Aluno): Boolean {
     val texto = mensagemCobranca(dados, a)
     val uri = Uri.parse(
         "https://wa.me/" + numeroWhats(a.whats) +
             "?text=" + Uri.encode(texto),
     )
-    ctx.startActivity(Intent(Intent.ACTION_VIEW, uri))
+    return try {
+        ctx.startActivity(Intent(Intent.ACTION_VIEW, uri))
+        true
+    } catch (e: Exception) {
+        false
+    }
 }
 
 fun salvarNosDownloads(ctx: android.content.Context, texto: String): Uri {
@@ -547,6 +580,10 @@ fun BotaoQualifica(
     )
     Box(
         modifier
+            .semantics {
+                role = Role.Button
+                contentDescription = texto
+            }
             .scale(escala)
             .clip(RoundedCornerShape(13.dp))
             .background(fundo)
@@ -663,6 +700,10 @@ fun TopoApp(nomeUsuario: String?, aoMenu: () -> Unit, aoEditarNome: () -> Unit) 
             Spacer(Modifier.weight(1f))
             Box(
                 Modifier
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = "Menu"
+                    }
                     .size(46.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(Color.White)
@@ -705,6 +746,10 @@ fun BotaoNovo(modifier: Modifier, aoClicar: () -> Unit) {
     )
     Box(
         modifier
+            .semantics {
+                role = Role.Button
+                contentDescription = "Novo aluno"
+            }
             .navigationBarsPadding()
             .padding(end = 20.dp, bottom = 24.dp)
             .size(62.dp)
@@ -770,6 +815,10 @@ fun Campo(
     )
 }
 
+fun semAcento(texto: String): String =
+    Normalizer.normalize(texto.lowercase(), Normalizer.Form.NFD)
+        .replace(Regex("\\p{Mn}+"), "")
+
 @Composable
 fun TelaInicio(
     dados: Dados,
@@ -792,8 +841,8 @@ fun TelaInicio(
     val lista = dados.alunos.mapIndexed { i, a -> Triple(a, i, status(a, hoje)) }
         .filter { (a, _, s) ->
             (filtro == "todos" || filtro == s.tipo.name.lowercase()) &&
-                (a.nome + " " + a.resp + " " + a.curso)
-                    .lowercase().contains(busca.lowercase())
+                semAcento(a.nome + " " + a.resp + " " + a.curso)
+                    .contains(semAcento(busca))
         }
         .sortedBy { ordem[it.third.tipo] }
 
@@ -1037,6 +1086,7 @@ fun CartaoAluno(
                     12,
                     cor = CinzaTexto,
                     modifier = Modifier.padding(top = 3.dp),
+                    maxLinhas = 1,
                 )
             }
             Selo(status)
@@ -1099,45 +1149,22 @@ fun BotaoWhats(modifier: Modifier, aoClicar: () -> Unit) {
 
 @Composable
 fun IconeWhats() {
+    // Mesmo desenho do app antigo, nao um circulo generico.
+    val caminho = remember {
+        PathParser().parsePathString(
+            "M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2z" +
+                "m5.2 14.2c-.2.6-1.3 1.2-1.8 1.2-.5.1-1 .2-3.4-.7" +
+                "-2.9-1.2-4.7-4.1-4.9-4.3-.1-.2-1.1-1.5-1.1-2.9s.7-2 1-2.3" +
+                "c.2-.3.5-.3.7-.3h.5c.2 0 .4 0 .6.5l.9 2.1c.1.2.1.4 0 .6" +
+                "l-.4.6-.4.5c-.1.1-.3.3-.1.6.2.3.8 1.3 1.7 2.1" +
+                " 1.2 1.1 2.2 1.4 2.5 1.6.3.1.5.1.7-.1l1-1.2" +
+                "c.2-.3.4-.2.7-.1l2.1 1c.3.2.5.3.6.4 0 .1 0 .7-.2 1.1z",
+        ).toPath()
+    }
     androidx.compose.foundation.Canvas(Modifier.size(20.dp)) {
-        val escala = size.width / 24f
-        val caminho = Path().apply {
-            moveTo(12f * escala, 2f * escala)
-            cubicTo(
-                6.5f * escala, 2f * escala,
-                2f * escala, 6.5f * escala,
-                2f * escala, 12f * escala,
-            )
-            cubicTo(
-                2f * escala, 13.8f * escala,
-                2.5f * escala, 15.5f * escala,
-                3.4f * escala, 16.9f * escala,
-            )
-            lineTo(2f * escala, 22f * escala)
-            lineTo(7.3f * escala, 20.7f * escala)
-            cubicTo(
-                8.7f * escala, 21.5f * escala,
-                10.3f * escala, 22f * escala,
-                12f * escala, 22f * escala,
-            )
-            cubicTo(
-                17.5f * escala, 22f * escala,
-                22f * escala, 17.5f * escala,
-                22f * escala, 12f * escala,
-            )
-            cubicTo(
-                22f * escala, 6.5f * escala,
-                17.5f * escala, 2f * escala,
-                12f * escala, 2f * escala,
-            )
-            close()
+        scale(size.width / 24f, Offset.Zero) {
+            drawPath(caminho, Color.White)
         }
-        drawPath(caminho, Color.White)
-        drawCircle(
-            Color.White,
-            radius = 1.6f * escala,
-            center = Offset(12f * escala, 12f * escala),
-        )
     }
 }
 
@@ -1151,12 +1178,12 @@ fun TelaForm(
     aoAviso: (AvisoCartao) -> Unit,
 ) {
     val existente = dados.alunos.getOrNull(editando)
-    var nome by remember(editando) { mutableStateOf(existente?.nome ?: "") }
-    var resp by remember(editando) { mutableStateOf(existente?.resp ?: "") }
-    var whats by remember(editando) { mutableStateOf(existente?.whats ?: "") }
-    var curso by remember(editando) { mutableStateOf(existente?.curso ?: CURSO_BASICA) }
-    var dia by remember(editando) { mutableStateOf((existente?.dia ?: 10).toString()) }
-    var inicio by remember(editando) {
+    var nome by remember(editando, dados) { mutableStateOf(existente?.nome ?: "") }
+    var resp by remember(editando, dados) { mutableStateOf(existente?.resp ?: "") }
+    var whats by remember(editando, dados) { mutableStateOf(existente?.whats ?: "") }
+    var curso by remember(editando, dados) { mutableStateOf(existente?.curso ?: CURSO_BASICA) }
+    var dia by remember(editando, dados) { mutableStateOf((existente?.dia ?: 10).toString()) }
+    var inicio by remember(editando, dados) {
         mutableStateOf(existente?.inicio?.ifEmpty { chaveMes(LocalDate.now()) }
             ?: chaveMes(LocalDate.now()))
     }
@@ -1305,7 +1332,7 @@ fun TelaForm(
                 Modifier.fillMaxWidth().padding(top = 10.dp),
             ) { aoExcluir() }
         }
-        Spacer(Modifier.height(110.dp))
+        Spacer(Modifier.height(24.dp))
     }
 }
 
@@ -1415,7 +1442,7 @@ fun TelaHistorico(dados: Dados, aoVoltar: () -> Unit) {
             "Voltar",
             Color(0xFFF1F5F9),
             Marinho,
-            Modifier.fillMaxWidth().padding(bottom = 110.dp),
+            Modifier.fillMaxWidth().padding(bottom = 24.dp),
         ) { aoVoltar() }
     }
 }
@@ -1442,15 +1469,15 @@ fun TelaConfig(
     aoSalvar: () -> Unit,
     aoAviso: (AvisoCartao) -> Unit,
 ) {
-    var valorBasica by remember {
+    var valorBasica by remember(dados) {
         mutableStateOf(formatarValorCampo(dados.valores[CURSO_BASICA] ?: 150.0))
     }
-    var valorAvancada by remember {
+    var valorAvancada by remember(dados) {
         mutableStateOf(formatarValorCampo(dados.valores[CURSO_AVANCADA] ?: 200.0))
     }
-    var msgAntes by remember { mutableStateOf(dados.msgAntes) }
-    var msgHoje by remember { mutableStateOf(dados.msgHoje) }
-    var msgDepois by remember { mutableStateOf(dados.msgDepois) }
+    var msgAntes by remember(dados) { mutableStateOf(dados.msgAntes) }
+    var msgHoje by remember(dados) { mutableStateOf(dados.msgHoje) }
+    var msgDepois by remember(dados) { mutableStateOf(dados.msgDepois) }
     Column(
         Modifier
             .fillMaxSize()
@@ -1513,7 +1540,7 @@ fun TelaConfig(
                 )
             }
         }
-        Spacer(Modifier.height(110.dp))
+        Spacer(Modifier.height(24.dp))
     }
 }
 
@@ -1556,6 +1583,10 @@ fun Gaveta(
                     .fillMaxHeight()
                     .width(320.dp)
                     .background(Color.White)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { }
                     .verticalScroll(rememberScrollState())
                     .statusBarsPadding()
                     .navigationBarsPadding()
@@ -1654,6 +1685,10 @@ fun CartaoAviso(
                 .padding(16.dp)
                 .clip(RoundedCornerShape(20.dp))
                 .background(Color.White)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { }
                 .padding(22.dp),
         ) {
             Box(
@@ -1675,12 +1710,13 @@ fun CartaoAviso(
                 if (aviso.compartilhar) {
                     BotaoQualifica(
                         "Compartilhar",
-                        Azul,
+                        VerdeWhats,
                         modifier = Modifier.weight(1f),
                     ) { aoCompartilhar() }
                     BotaoQualifica(
                         "Fechar",
-                        Azul,
+                        Color(0xFFF1F5F9),
+                        Marinho,
                         modifier = Modifier.weight(1f),
                     ) { aoFechar() }
                 } else if (aviso.acao != null) {
@@ -1694,7 +1730,8 @@ fun CartaoAviso(
                     }
                     BotaoQualifica(
                         "Cancelar",
-                        Azul,
+                        Color(0xFFF1F5F9),
+                        Marinho,
                         modifier = Modifier.weight(1f),
                     ) { aoFechar() }
                 } else {
@@ -1738,6 +1775,10 @@ fun CartaoEditarNome(
                 .padding(horizontal = 18.dp, vertical = 22.dp)
                 .clip(RoundedCornerShape(24.dp))
                 .background(Color.White)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { }
                 .padding(24.dp),
         ) {
             TextoQualifica("Seu nome", 20, FontWeight.ExtraBold)
@@ -1946,7 +1987,10 @@ fun QuadradosSubindo() {
                     )
                     .background(
                         if (verde) VerdeAzulado else Color(0xFFBFDBFE).copy(alpha = 0.85f),
-                    ),
+                    )
+                    .graphicsLayer {
+                        rotationZ = progresso.value * (if (i % 2 == 0) 120f else -120f)
+                    },
             )
         }
     }
