@@ -355,3 +355,26 @@ Frente build/manifesto/testes. Mesma versao, mesma identidade.
   configuracoes com retrato congelado na saida ao importar
 - [ ] Menu de primeiro vencimento em fonte grande; chip sem
   recompor a cada quadro; hero como live region do TalkBack
+
+### Oitava passada (2027-01-01, mesma 2.0.0)
+- [ ] Migracao le as duas origens sempre e mescla alunos da
+  reserva ausentes na principal, pagos em uniao por mes
+- [ ] Recuperacao tardia nao sobrescreve importacao/exportacao
+  em andamento; exportar com migracao pendente e tela vazia
+  pede confirmacao antes de tocar no backup dos Downloads
+- [ ] Falha ao gravar restaura o ultimo estado do disco;
+  descartados da leitura tolerante avisam na abertura
+- [ ] Reagendamento agrupado com alarme persistente de 700 ms;
+  conceder notificacao fora do cartao reagenda e mostra perdido
+- [ ] Aviso substituido nao marca recusa de permissao; tetos
+  sem beco (2000 alunos, poda de pagos, exportacao validada)
+- [ ] Virada de meia-noite com o app aberto atualiza status;
+  inicio com espacos importa; backup UTF-16 com BOM importa
+- [ ] Transicao de tela bloqueia toque/foco/TalkBack por
+  350 ms; aviso com carencia de 450 ms e foco no Cancelar
+  ao excluir; anel de foco branco sobre botao azul
+- [ ] Recebi reordena com animateItem; campos com Next e sem
+  autocorrecao em nomes; contraste dos textos informativos;
+  Compartilhar nao some sozinho; titulos como heading
+- [ ] Cascata registrada ao iniciar; FAB dentro da coluna de
+  560 dp; validacao especifica nome/WhatsApp/estrangeiro
