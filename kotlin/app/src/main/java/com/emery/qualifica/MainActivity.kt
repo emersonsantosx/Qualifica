@@ -3257,21 +3257,22 @@ fun BemVindo(
     }
 }
 
+data class QuadradoBemVindo(
+    val esquerdaPct: Float,
+    val tamanho: Float,
+    val verde: Boolean,
+    val atrasoMs: Long,
+    val duracaoMs: Int,
+    val giro: Float,
+)
+
 @Composable
 fun QuadradosSubindo() {
     // Igual ao antigo: 14 quadrados em posicao, tamanho, cor, atraso,
     // duracao e giro aleatorios, subindo 75% da altura da tela.
-    data class Quadrado(
-        val esquerdaPct: Float,
-        val tamanho: Float,
-        val verde: Boolean,
-        val atrasoMs: Long,
-        val duracaoMs: Int,
-        val giro: Float,
-    )
     val quadrados = remember {
         List(14) {
-            Quadrado(
+            QuadradoBemVindo(
                 esquerdaPct = 4f + Random.nextFloat() * 92f,
                 tamanho = 6f + Random.nextFloat() * 13f,
                 verde = Random.nextFloat() < 0.55f,
