@@ -3,9 +3,9 @@
     android:width="24dp" android:height="24dp"
     android:viewportWidth="108" android:viewportHeight="108"
     android:tint="#FFFFFF">
-    <group android:translateX="54" android:translateY="54"
+    <group android:translateX="7.92" android:translateY="7.92"
         android:scaleX="0.09" android:scaleY="0.09"
-        android:pivotX="511.5" android:pivotY="511.5">
+        android:pivotX="0" android:pivotY="0">
         <path android:fillColor="#FFFFFF"
             android:pathData="M553,746 H598 Q610,746 610,761 V882 A383,383 0 1,1 858,672 L735,612 A238,238 0 1,0 553,746 Z" />
         <path android:fillColor="#FFFFFF"
