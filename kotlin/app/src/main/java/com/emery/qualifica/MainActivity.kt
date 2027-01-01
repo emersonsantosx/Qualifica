@@ -22,17 +22,14 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -89,7 +86,6 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -101,7 +97,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusGroup
@@ -111,12 +106,10 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -127,6 +120,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -138,6 +133,7 @@ import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -229,13 +225,16 @@ fun Modifier.pressionavel(
     val interacao = remember { MutableInteractionSource() }
     val pressionado by interacao.collectIsPressedAsState()
     val focado by interacao.collectIsFocusedAsState()
-    val escala by animateFloatAsState(
+    val escala = animateFloatAsState(
         if (pressionado && habilitado) escalaPressionado else 1f,
         tween(120),
         label = "pressao",
     )
     return this
-        .scale(escala)
+        .graphicsLayer {
+            scaleX = escala.value
+            scaleY = escala.value
+        }
         .clickable(
             interactionSource = interacao,
             indication = null,
@@ -460,6 +459,7 @@ fun parseInstante(texto: String?): Instant? {
         ?: runCatching { OffsetDateTime.parse(texto).toInstant() }.getOrNull()
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun AppQualifica(
     pedidoInicio: Boolean = false,
@@ -526,7 +526,23 @@ fun AppQualifica(
     val efeitoDesfoque = remember(densidadeAtual) {
         if (Build.VERSION.SDK_INT >= 31) {
             val raio = with(densidadeAtual) { 20.dp.toPx() }
-            BlurEffect(raio, raio, TileMode.Clamp)
+            // saturate(180%) blur(20px) do antigo: so o desfoque
+            // deixava as cores atras do cabecalho apagadas.
+            val desfoque = android.graphics.RenderEffect.createBlurEffect(
+                raio,
+                raio,
+                android.graphics.Shader.TileMode.CLAMP,
+            )
+            val matriz = android.graphics.ColorMatrix().apply {
+                setSaturation(1.8f)
+            }
+            val saturacao =
+                android.graphics.RenderEffect.createColorFilterEffect(
+                    android.graphics.ColorMatrixColorFilter(matriz),
+                )
+            android.graphics.RenderEffect
+                .createChainEffect(saturacao, desfoque)
+                .asComposeRenderEffect()
         } else {
             null
         }
@@ -1143,6 +1159,13 @@ fun AppQualifica(
                 rascunhoConfig = null
                 tela = Tela.INICIO
                 editando = -1
+                // Busca, filtro e rolagem de antes da importacao
+                // escondiam os alunos que acabaram de entrar e
+                // parecia que o backup veio vazio.
+                buscaInicio = ""
+                filtroInicio = "todos"
+                listaInicioState.scrollToItem(0)
+                chipsInicioState.scrollTo(0)
                 versao++
                 mostrarAviso(if (novo.nomeUsuario.isNullOrEmpty()) {
                     // Backup sem nome: caminho direto para definir,
@@ -1334,12 +1357,15 @@ fun AppQualifica(
                         modifier = Modifier.fillMaxSize().then(
                             if (Build.VERSION.SDK_INT >= 31) {
                                 Modifier.drawWithContent {
-                                    // So a faixa atras do cabecalho,
-                                    // mais a margem do raio do
-                                    // desfoque para a borda de baixo
-                                    // amostrar o conteudo real: gravar
-                                    // a tela inteira a cada quadro da
-                                    // rolagem pesava sem mudar o visual.
+                                    // A tela desenha de verdade e, alem
+                                    // disso, so a faixa atras do
+                                    // cabecalho e gravada para o
+                                    // desfoque, mais a margem do raio
+                                    // para a borda de baixo amostrar o
+                                    // conteudo real. Sem o drawContent
+                                    // inicial, so a faixa gravada ia
+                                    // para a tela e o resto sumia.
+                                    drawContent()
                                     val margemPx = with(densidadeAtual) {
                                         20.dp.roundToPx()
                                     }
@@ -1355,7 +1381,6 @@ fun AppQualifica(
                                     ) {
                                         this@drawWithContent.drawContent()
                                     }
-                                    drawLayer(camadaConteudo)
                                 }
                             } else {
                                 Modifier
@@ -1504,15 +1529,22 @@ fun AppQualifica(
                         }
                     }
                     // Cabecalho fixo sobre a rolagem, desfoque de verdade
-                    // como o backdrop-filter do antigo: a camada gravada
-                    // da tela e redesenhada aqui com BlurEffect de 20 dp
-                    // (RenderEffect, Android 12+) sob veu cinza claro a
-                    // 72%. Abaixo do Android 12, so o veu de reserva a
-                    // 92%, sem gravar camada nenhuma.
+                    // como o backdrop-filter do antigo: a faixa gravada
+                    // da tela e redesenhada aqui com desfoque de 20 dp e
+                    // saturacao de 180% (RenderEffect, Android 12+) sob
+                    // veu cinza claro a 72%. Abaixo do Android 12, so o
+                    // veu de reserva a 92%, sem gravar camada nenhuma.
                     Box(
                         Modifier
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
+                            // Composto depois do conteudo para ficar
+                            // por cima no desenho, mas lido primeiro
+                            // pelo TalkBack, como esta na tela.
+                            .semantics {
+                                isTraversalGroup = true
+                                traversalIndex = -1f
+                            }
                             .consumirToque()
                             .onGloballyPositioned { alturaTopoPx = it.size.height },
                     ) {
@@ -1572,9 +1604,18 @@ fun AppQualifica(
             if (tela == Tela.INICIO) {
                 BotaoNovo(
                     Modifier.align(Alignment.BottomEnd)
+                        // Depois da lista na leitura, como esta no
+                        // pe da tela, e nao logo depois do cabecalho.
+                        .semantics {
+                            isTraversalGroup = true
+                            traversalIndex = 1f
+                        }
                         .isolarFundoModal(fundoIsolado),
                 ) {
-                    if (podeEditar()) {
+                    // salvandoAluno cobre a chegada ao inicio: o
+                    // segundo toque de um toque duplo em Salvar aluno
+                    // ou Excluir nao cai no + e reabre o cadastro.
+                    if (!salvandoAluno && podeEditar()) {
                         prepararRascunhoAluno(-1)
                         editando = -1
                         formAberturaId++
@@ -1687,6 +1728,16 @@ fun AppQualifica(
                 }
             }
         }
+        // Abertura por cima das telas e das camadas, mas abaixo do
+        // aviso: aviso de migracao ou de dados nao encontrados
+        // aparece sobre a abertura, como o z-index 60 contra 50 do
+        // antigo, em vez de animar escondido atras dela.
+        AnimatedVisibility(
+            visible = abertura,
+            exit = fadeOut(tween(350)),
+        ) {
+            Abertura()
+        }
         // Ultimo aviso retido so para a saida animar: aviso novo
         // aparece na hora (aviso ?: ultimoAviso), sem um quadro do
         // anterior. A identidade acompanha para foco e entrada.
@@ -1713,12 +1764,6 @@ fun AppQualifica(
                     aoCompartilhar = { compartilharBackup() },
                 )
             }
-        }
-        AnimatedVisibility(
-            visible = abertura,
-            exit = fadeOut(tween(350)),
-        ) {
-            Abertura()
         }
     }
 }
@@ -1936,7 +1981,7 @@ fun salvarNosDownloads(ctx: android.content.Context, texto: String): Uri {
 @Composable
 fun TextoQualifica(
     texto: String,
-    tamanho: Int,
+    tamanho: Number,
     peso: FontWeight = FontWeight.Normal,
     cor: Color = Marinho,
     modifier: Modifier = Modifier,
@@ -1951,7 +1996,7 @@ fun TextoQualifica(
         softWrap = !semCorte,
         style = TextStyle(
             fontFamily = FonteInter,
-            fontSize = tamanho.sp,
+            fontSize = tamanho.toFloat().sp,
             fontWeight = peso,
             color = cor,
             letterSpacing = espacamento.sp,
@@ -1980,7 +2025,7 @@ fun BotaoQualifica(
     val interacao = remember { MutableInteractionSource() }
     val apertado by interacao.collectIsPressedAsState()
     val focado by interacao.collectIsFocusedAsState()
-    val escala by animateFloatAsState(
+    val escala = animateFloatAsState(
         if (apertado && habilitado) 0.98f else 1f,
         tween(120),
         label = "botao",
@@ -1993,7 +2038,10 @@ fun BotaoQualifica(
                 if (descricao != null) contentDescription = descricao
                 if (!habilitado) disabled()
             }
-            .scale(escala)
+            .graphicsLayer {
+                scaleX = escala.value
+                scaleY = escala.value
+            }
             .clickable(
                 interactionSource = interacao,
                 indication = null,
@@ -2041,17 +2089,17 @@ fun Abertura() {
     }
     val surge = CubicBezierEasing(0.2f, 0.9f, 0.3f, 1.2f)
     val aparece = CubicBezierEasing(0.2f, 0.8f, 0.3f, 1f)
-    val progresso by animateFloatAsState(
+    val progresso = animateFloatAsState(
         if (entrou) 1f else 0f,
         tween(550, easing = surge),
         label = "abertura",
     )
-    val alfaLogo by animateFloatAsState(
+    val alfaLogo = animateFloatAsState(
         if (logoVisivel) 1f else 0f,
         tween(500, easing = aparece),
         label = "logo",
     )
-    val alfaFrase by animateFloatAsState(
+    val alfaFrase = animateFloatAsState(
         if (fraseVisivel) 1f else 0f,
         tween(450, easing = aparece),
         label = "frase",
@@ -2074,9 +2122,12 @@ fun Abertura() {
             contentDescription = null,
             modifier = Modifier
                 .width(larguraLogo)
-                .offset(y = (14f * (1f - progresso)).dp)
-                .scale(0.72f + 0.28f * progresso)
-                .alpha(progresso.coerceIn(0f, 1f)),
+                .graphicsLayer {
+                    translationY = (14f * (1f - progresso.value)).dp.toPx()
+                    scaleX = 0.72f + 0.28f * progresso.value
+                    scaleY = 0.72f + 0.28f * progresso.value
+                    alpha = progresso.value.coerceIn(0f, 1f)
+                },
             contentScale = ContentScale.FillWidth,
         )
         Image(
@@ -2084,8 +2135,11 @@ fun Abertura() {
             contentDescription = "Cursos Qualifica",
             modifier = Modifier
                 .width(larguraLogo)
-                .offset(y = (-16f + 10f * (1f - alfaLogo)).dp)
-                .alpha(alfaLogo),
+                .graphicsLayer {
+                    translationY =
+                        (-16f + 10f * (1f - alfaLogo.value)).dp.toPx()
+                    alpha = alfaLogo.value
+                },
             contentScale = ContentScale.FillWidth,
         )
         TextoQualifica(
@@ -2094,7 +2148,10 @@ fun Abertura() {
             FontWeight.Bold,
             VerdeAzulado,
             Modifier.padding(top = 10.dp, start = 18.dp, end = 18.dp)
-                .offset(y = (10f * (1f - alfaFrase)).dp).alpha(alfaFrase),
+                .graphicsLayer {
+                    translationY = (10f * (1f - alfaFrase.value)).dp.toPx()
+                    alpha = alfaFrase.value
+                },
             // Fonte grande quebra em duas linhas centradas, sem
             // encostar nas bordas.
             alinhamento = TextAlign.Center,
@@ -2132,7 +2189,7 @@ fun TopoApp(nomeUsuario: String?, aoMenu: () -> Unit, aoEditarNome: () -> Unit) 
                     Modifier.padding(start = 2.dp),
                     espacamento = 3f,
                 )
-                TextoQualifica("Qualifica", 23, FontWeight.ExtraBold)
+                TextoQualifica("Qualifica", 23, FontWeight.ExtraBold, espacamento = -0.46f)
             }
             Spacer(Modifier.weight(1f))
             Box(
@@ -2142,7 +2199,7 @@ fun TopoApp(nomeUsuario: String?, aoMenu: () -> Unit, aoEditarNome: () -> Unit) 
                         contentDescription = "Menu"
                     }
                     .size(48.dp)
-                    .pressionavel { aoMenu() }
+                    .pressionavel(raioAnelDp = 14) { aoMenu() }
                     .clip(RoundedCornerShape(14.dp))
                     .background(Color.White)
                     .border(1.dp, Borda, RoundedCornerShape(14.dp)),
@@ -2151,7 +2208,7 @@ fun TopoApp(nomeUsuario: String?, aoMenu: () -> Unit, aoEditarNome: () -> Unit) 
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     repeat(3) {
                         Box(
-                            Modifier.width(20.dp).height(3.dp)
+                            Modifier.width(20.dp).height(2.5.dp)
                                 .clip(RoundedCornerShape(99.dp)).background(Marinho),
                         )
                     }
@@ -2174,7 +2231,7 @@ fun TopoApp(nomeUsuario: String?, aoMenu: () -> Unit, aoEditarNome: () -> Unit) 
                         "Olá, $nomeUsuario. Toque para editar seu nome"
                     }
                 }
-                .pressionavel { aoEditarNome() },
+                .pressionavel(raioAnelDp = 14) { aoEditarNome() },
             contentAlignment = Alignment.CenterStart,
         ) {
             if (!nomeUsuario.isNullOrEmpty()) {
@@ -2197,13 +2254,13 @@ fun BotaoNovo(modifier: Modifier, aoClicar: () -> Unit) {
     val interacao = remember { MutableInteractionSource() }
     val apertado by interacao.collectIsPressedAsState()
     val focado by interacao.collectIsFocusedAsState()
-    val escala by animateFloatAsState(
+    val escala = animateFloatAsState(
         if (apertado) 0.9f else 1f,
         tween(150),
         label = "novo",
     )
     // #novo:active do antigo: scale(.9) rotate(90deg).
-    val giro by animateFloatAsState(
+    val giro = animateFloatAsState(
         if (apertado) 90f else 0f,
         tween(150),
         label = "giroNovo",
@@ -2224,9 +2281,9 @@ fun BotaoNovo(modifier: Modifier, aoClicar: () -> Unit) {
                 spotColor = Azul.copy(alpha = 0.45f),
             )
             .graphicsLayer {
-                scaleX = escala
-                scaleY = escala
-                rotationZ = giro
+                scaleX = escala.value
+                scaleY = escala.value
+                rotationZ = giro.value
             }
             .clickable(
                 interactionSource = interacao,
@@ -2361,8 +2418,13 @@ fun TelaInicio(
     // recalculam quando dados, busca ou filtro mudam, nao a cada
     // recomposicao ou rolagem.
     val resumo = remember(dados, versao, hoje) { resumoMes(dados, hoje) }
-    val buscaLimpa = remember(busca) { semAcento(busca) }
-    val lista = remember(dados, versao, hoje, filtro, buscaLimpa) {
+    // Espaco no comeco ou no fim (teclado sugere) nao pode zerar a
+    // busca de um nome que existe.
+    val buscaLimpa = remember(busca) { semAcento(busca.trim()) }
+    val textosBusca = remember(dados, versao) {
+        dados.alunos.map { semAcento(it.nome + " " + it.resp + " " + it.curso) }
+    }
+    val lista = remember(dados, versao, hoje, filtro, buscaLimpa, textosBusca) {
         val ordem = mapOf(
             TipoStatus.ATRASO to 0,
             TipoStatus.AVISO to 1,
@@ -2370,8 +2432,7 @@ fun TelaInicio(
             TipoStatus.OK to 3,
         )
         dados.alunos.mapIndexed { i, a ->
-            Triple(a, i, status(a, hoje)) to
-                semAcento(a.nome + " " + a.resp + " " + a.curso)
+            Triple(a, i, status(a, hoje)) to textosBusca[i]
         }.filter { (item, textoBusca) ->
             (filtro == "todos" || filtro == item.third.tipo.name.lowercase()) &&
                 textoBusca.contains(buscaLimpa)
@@ -2443,6 +2504,7 @@ fun TelaInicio(
                         FontWeight.ExtraBold,
                         Color.White,
                         Modifier.padding(top = 6.dp, bottom = 2.dp),
+                        espacamento = -1.08f,
                         maxLinhas = 1,
                     )
                     TextoQualifica(
@@ -2473,7 +2535,6 @@ fun TelaInicio(
                         )
                         jaEntrouNaSessao.add("barraHero")
                     }
-                    val largura = barra.value
                     Box(
                         Modifier
                             .fillMaxWidth()
@@ -2482,12 +2543,28 @@ fun TelaInicio(
                             .clip(RoundedCornerShape(99.dp))
                             .background(Color.White.copy(alpha = 0.22f)),
                     ) {
+                        // Valor lido no desenho: encher a barra nao
+                        // recompoe o cartao do mes a cada quadro.
                         Box(
                             Modifier
-                                .fillMaxWidth(largura)
-                                .fillMaxHeight()
-                                .clip(RoundedCornerShape(99.dp))
-                                .background(VerdeAzulado),
+                                .fillMaxSize()
+                                .drawBehind {
+                                    val larguraPx = size.width *
+                                        barra.value.coerceIn(0f, 1f)
+                                    if (larguraPx > 0f) {
+                                        drawRoundRect(
+                                            color = VerdeAzulado,
+                                            size = androidx.compose.ui.geometry.Size(
+                                                larguraPx,
+                                                size.height,
+                                            ),
+                                            cornerRadius = CornerRadius(
+                                                size.height / 2f,
+                                                size.height / 2f,
+                                            ),
+                                        )
+                                    }
+                                },
                         )
                     }
                     Row(
@@ -2537,7 +2614,7 @@ fun TelaInicio(
             ) {
                 OutlinedTextField(
                     value = busca,
-                    onValueChange = aoBuscar,
+                    onValueChange = { aoBuscar(it.take(MAX_NOME)) },
                     modifier = Modifier.fillMaxWidth()
                         .semantics { contentDescription = "Buscar aluno" },
                     placeholder = { TextoQualifica("Buscar aluno", 16, cor = Color(0xFF94A3B8)) },
@@ -2644,6 +2721,7 @@ fun Stat(numero: Int, rotulo: String, cor: Color, modifier: Modifier, atrasoMs: 
         TextoQualifica(
             numero.toString(), 22, FontWeight.ExtraBold, cor,
             Modifier.clearAndSetSemantics { },
+            espacamento = -0.44f,
         )
         TextoQualifica(
             rotulo, 11, FontWeight.SemiBold, CinzaTexto,
@@ -2744,11 +2822,11 @@ fun CartaoAluno(
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                TextoQualifica(aluno.nome, 16, FontWeight.Bold, maxLinhas = 1)
+                TextoQualifica(aluno.nome, 16, FontWeight.Bold, espacamento = -0.16f, maxLinhas = 1)
                 TextoQualifica(
                     aluno.curso + " · vence dia " + aluno.dia +
                         if (aluno.resp.isNotEmpty()) " · resp. " + aluno.resp else "",
-                    12,
+                    12.5,
                     cor = CinzaTexto,
                     modifier = Modifier.padding(top = 3.dp),
                 )
@@ -2846,7 +2924,8 @@ fun Selo(status: Status, chaveSessao: String = "") {
             .padding(horizontal = 9.dp, vertical = 6.dp),
     ) {
         TextoQualifica(
-            status.texto, 10, FontWeight.ExtraBold, cor,
+            status.texto, 10.5, FontWeight.ExtraBold, cor,
+            espacamento = 0.21f,
             maxLinhas = 1, semCorte = true,
         )
     }
@@ -2965,6 +3044,7 @@ fun TelaForm(
             19,
             FontWeight.ExtraBold,
             modifier = Modifier.padding(bottom = 18.dp),
+            espacamento = -0.38f,
         )
         Campo(
             "Nome do aluno", nome, { nome = it },
@@ -2998,7 +3078,7 @@ fun TelaForm(
                         stateDescription =
                             if (cursoAberto) "Expandido" else "Recolhido"
                     }
-                    .pressionavel {
+                    .pressionavel(raioAnelDp = 15) {
                         // Menu nao abre atras do teclado.
                         focoForm.clearFocus()
                         cursoAberto = true
@@ -3081,7 +3161,7 @@ fun TelaForm(
                         stateDescription =
                             if (inicioAberto) "Expandido" else "Recolhido"
                     }
-                    .pressionavel {
+                    .pressionavel(raioAnelDp = 15) {
                         focoForm.clearFocus()
                         aberturaMenuMes++
                         inicioAberto = true
@@ -3138,7 +3218,7 @@ fun TelaForm(
         TextoQualifica(
             "Mês em que a primeira mensalidade vence. Se o aluno entrou perto " +
                 "do dia escolhido, deixe para o mês seguinte.",
-            12,
+            12.5,
             cor = Color(0xFF94A3B8),
             modifier = Modifier.padding(top = 8.dp),
         )
@@ -3200,8 +3280,11 @@ fun TelaHistorico(
     var desloc by remember { mutableIntStateOf(0) }
     val mes = YearMonth.now().plusMonths(desloc.toLong())
     val chave = chaveMes(mes)
-    val pagos = remember(dados, versao, chave) {
-        dados.alunos.filter { pagoNoMes(it, chave) }
+    // Retrato da abertura, como o formulario: importar backup com o
+    // historico aberto nao troca a lista no meio da saida.
+    val dadosCongelados = remember { dados }
+    val pagos = remember(dadosCongelados, chave) {
+        dadosCongelados.alunos.filter { pagoNoMes(it, chave) }
             // Instante de verdade, nao texto: "10:00-03:00" e
             // "12:00Z" ordenam pelo momento, e a data exibida sai
             // no fuso do aparelho para os dois formatos.
@@ -3212,7 +3295,7 @@ fun TelaHistorico(
                     ?.toLocalDate()
                     ?.format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
                     ?: ""
-                Triple(a, valorDoAluno(dados, a), pagoEm)
+                Triple(a, valorDoAluno(dadosCongelados, a), pagoEm)
             }
     }
     val total = remember(pagos) { pagos.sumOf { it.second } }
@@ -3240,6 +3323,7 @@ fun TelaHistorico(
                     19,
                     FontWeight.ExtraBold,
                     modifier = Modifier.padding(top = 22.dp, bottom = 18.dp),
+                    espacamento = -0.38f,
                 )
                 Row(
                     Modifier.fillMaxWidth().padding(bottom = 16.dp),
@@ -3256,6 +3340,7 @@ fun TelaHistorico(
                                 " de " + mes.year,
                             18,
                             FontWeight.ExtraBold,
+                            espacamento = -0.36f,
                             maxLinhas = 1,
                         )
                         TextoQualifica(
@@ -3284,11 +3369,19 @@ fun TelaHistorico(
                     )
                 }
             }
-            itemsIndexed(pagos, key = { indice, item -> indice to item.first.nome }) { _, (a, valor, pagoEm) ->
+            itemsIndexed(pagos, key = { indice, item -> indice to item.first.nome }) { indice, (a, valor, pagoEm) ->
                 Row(
                     Modifier
                         .fillMaxWidth()
                         .padding(bottom = 10.dp)
+                        // Subida de 450 ms do .aluno antigo, uma vez
+                        // por mes e aluno nesta sessao: rolar nao
+                        // repete e trocar de mes nao deixa buraco.
+                        .subirAoEntrar(
+                            duracaoMs = 450,
+                            chave = "hist-" + chave + "-" + indice +
+                                "-" + a.nome,
+                        )
                         .clip(RoundedCornerShape(20.dp))
                         .background(Color.White)
                         .border(1.dp, Borda, RoundedCornerShape(20.dp))
@@ -3307,10 +3400,10 @@ fun TelaHistorico(
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        TextoQualifica(a.nome, 16, FontWeight.Bold, maxLinhas = 1)
+                        TextoQualifica(a.nome, 16, FontWeight.Bold, espacamento = -0.16f, maxLinhas = 1)
                         TextoQualifica(
                             a.curso + " · pago em " + pagoEm,
-                            12,
+                            12.5,
                             cor = CinzaTexto,
                             modifier = Modifier.padding(top = 3.dp),
                         )
@@ -3350,7 +3443,7 @@ fun BotaoSeta(
                 contentDescription = descricao
                 if (!ativa) disabled()
             }
-            .pressionavel(habilitado = ativa) { aoClicar() }
+            .pressionavel(habilitado = ativa, raioAnelDp = 14) { aoClicar() }
             .clip(RoundedCornerShape(14.dp))
             .background(Color(0xFFF1F5F9)),
         contentAlignment = Alignment.Center,
@@ -3405,18 +3498,21 @@ fun TelaConfig(
             19,
             FontWeight.ExtraBold,
             modifier = Modifier.padding(bottom = 18.dp),
+            espacamento = -0.38f,
         )
         Campo(
             "Informática Básica (R$)",
             valorBasica,
             { valorBasica = it },
             KeyboardType.Decimal,
+            maxCaracteres = 20,
         )
         Campo(
             "Informática Básica e Avançada (R$)",
             valorAvancada,
             { valorAvancada = it },
             KeyboardType.Decimal,
+            maxCaracteres = 20,
         )
         Campo(
             "Mensagem antes do vencimento", msgAntes,
@@ -3500,6 +3596,9 @@ fun Gaveta(
     aoImportar: () -> Unit,
 ) {
     val focoPrimeiroItem = remember { FocusRequester() }
+    // Rolagem fora da AnimatedVisibility: fechar e reabrir mantem a
+    // posicao, como o DOM da gaveta antiga.
+    val rolagemGaveta = rememberScrollState()
     val ctxGaveta = LocalContext.current
     LaunchedEffect(aberta) {
         // So com acessibilidade ativa: no toque comum o foco
@@ -3528,15 +3627,19 @@ fun Gaveta(
                 },
         )
     }
-    AnimatedVisibility(
-        visible = aberta,
-        enter = slideInHorizontally(tween(300, easing = CubicBezierEasing(0.32f, 0.72f, 0.24f, 1f))) { it },
-        exit = slideOutHorizontally(tween(300, easing = CubicBezierEasing(0.32f, 0.72f, 0.24f, 1f))) { it },
-        modifier = Modifier.fillMaxSize(),
-    ) {
-        BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
-            // min(86vw, 320px) do antigo.
-            val larguraGaveta = minOf(maxWidth * 0.86f, 320.dp)
+    // Deslize pela largura da propria gaveta, como o
+    // translateX(105%) do antigo: com a AnimatedVisibility em tela
+    // cheia, o deslocamento era a largura da tela e o painel
+    // entrava atrasado e mais rapido que o desenho aprovado.
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
+        // min(86vw, 320px) do antigo.
+        val larguraGaveta = minOf(maxWidth * 0.86f, 320.dp)
+        AnimatedVisibility(
+            visible = aberta,
+            enter = slideInHorizontally(tween(300, easing = CubicBezierEasing(0.32f, 0.72f, 0.24f, 1f))) { it },
+            exit = slideOutHorizontally(tween(300, easing = CubicBezierEasing(0.32f, 0.72f, 0.24f, 1f))) { it },
+            modifier = Modifier.align(Alignment.CenterEnd),
+        ) {
             Column(
                 Modifier
                     .fillMaxHeight()
@@ -3549,7 +3652,7 @@ fun Gaveta(
                     .background(Color.White)
                     .consumirToque()
                     .semantics { paneTitle = "Menu" }
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(rolagemGaveta)
                     .statusBarsPadding()
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 24.dp),
@@ -3573,7 +3676,7 @@ fun Gaveta(
                             CinzaTexto,
                             espacamento = 3f,
                         )
-                        TextoQualifica("Qualifica", 20, FontWeight.ExtraBold)
+                        TextoQualifica("Qualifica", 20, FontWeight.ExtraBold, espacamento = -0.4f)
                     }
                 }
                 // Importando ou exportando, os itens desabilitam com
@@ -3609,7 +3712,7 @@ fun Gaveta(
                 TextoQualifica(
                     "Os dados ficam salvos neste celular. Faça backup de vez em " +
                         "quando para não perder os cadastros.",
-                    12,
+                    12.5,
                     cor = Color(0xFF94A3B8),
                     modifier = Modifier.padding(top = 22.dp),
                 )
@@ -3637,7 +3740,7 @@ fun ItemMenu(
                 if (!ativa) disabled()
             }
             .then(if (foco != null) Modifier.focusRequester(foco) else Modifier)
-            .pressionavel(habilitado = ativa) { aoClicar() }
+            .pressionavel(habilitado = ativa, raioAnelDp = 16) { aoClicar() }
             .clip(RoundedCornerShape(16.dp))
             .background(Fundo)
             .border(1.dp, Color(0xFFEEF2F7), RoundedCornerShape(16.dp))
@@ -3659,7 +3762,7 @@ fun ItemMenu(
             TextoQualifica(titulo, 16, FontWeight.SemiBold)
             TextoQualifica(
                 detalhe,
-                12,
+                12.5,
                 FontWeight.Medium,
                 CinzaTexto,
                 modifier = Modifier.padding(top = 2.dp),
@@ -3740,7 +3843,10 @@ fun CartaoAviso(
         ) {
             Column(
                 Modifier.weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState()),
+                    // Chaveado pelo aviso: aviso novo por cima do
+                    // anterior nao herda a rolagem dele e nao nasce
+                    // com o titulo escondido.
+                    .verticalScroll(remember(chave) { ScrollState(0) }),
             ) {
                 Box(
                     Modifier.size(44.dp).clip(RoundedCornerShape(14.dp))
@@ -3874,9 +3980,11 @@ fun CartaoEditarNome(
         ) {
             Column(
                 Modifier.weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(
+                        remember(chaveAbertura) { ScrollState(0) },
+                    ),
             ) {
-                TextoQualifica("Seu nome", 20, FontWeight.ExtraBold)
+                TextoQualifica("Seu nome", 20, FontWeight.ExtraBold, espacamento = -0.4f)
                 TextoQualifica(
                     "É assim que o aplicativo vai te receber.",
                     14,
@@ -3975,7 +4083,7 @@ fun PrimeiraVez(
     // Isotipo surge como na abertura: 550 ms com leve overshoot.
     var isotipoEntrou by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { isotipoEntrou = true }
-    val surgeIsotipo by animateFloatAsState(
+    val surgeIsotipo = animateFloatAsState(
         if (isotipoEntrou) 1f else 0f,
         tween(550, easing = CubicBezierEasing(0.2f, 0.9f, 0.3f, 1.2f)),
         label = "isotipoPrimeiraVez",
@@ -4010,14 +4118,19 @@ fun PrimeiraVez(
             modifier = Modifier
                 .padding(bottom = 22.dp)
                 .size(76.dp)
-                .offset(y = (14f * (1f - surgeIsotipo)).dp)
-                .scale(0.72f + 0.28f * surgeIsotipo)
-                .alpha(surgeIsotipo.coerceIn(0f, 1f)),
+                .graphicsLayer {
+                    translationY =
+                        (14f * (1f - surgeIsotipo.value)).dp.toPx()
+                    scaleX = 0.72f + 0.28f * surgeIsotipo.value
+                    scaleY = 0.72f + 0.28f * surgeIsotipo.value
+                    alpha = surgeIsotipo.value.coerceIn(0f, 1f)
+                },
             contentScale = ContentScale.Fit,
         )
         TextoQualifica(
             "Como você se chama?", 26, FontWeight.ExtraBold,
             alinhamento = TextAlign.Center,
+            espacamento = -0.52f,
         )
         TextoQualifica(
             "É só para o aplicativo te receber pelo nome. Fica salvo neste celular.",
@@ -4083,7 +4196,7 @@ fun PrimeiraVez(
                     origemBotao = it.positionInRoot()
                     tamanhoBotao = it.size
                 }
-                .pressionavel(habilitado = !expandindo) {
+                .pressionavel(habilitado = !expandindo, raioAnelDp = 12) {
                     val n = nome.trim()
                     if (n.isEmpty()) {
                         aoAviso(
@@ -4159,24 +4272,25 @@ fun BemVindo(
         delay(420)
         aoTerminar()
     }
-    val alfaTitulo by animateFloatAsState(
+    val alfaTitulo = animateFloatAsState(
         if (textoVisivel) 1f else 0f,
         tween(500, easing = CubicBezierEasing(0.2f, 0.8f, 0.3f, 1f)),
         label = "titulo",
     )
-    val alfaNome by animateFloatAsState(
+    val alfaNome = animateFloatAsState(
         if (nomeVisivel) 1f else 0f,
         tween(500, easing = CubicBezierEasing(0.2f, 0.8f, 0.3f, 1f)),
         label = "nome",
     )
-    val alfaSaida by animateFloatAsState(
+    val alfaSaida = animateFloatAsState(
         if (saindo) 0f else 1f,
         tween(400),
         label = "saidaBemVindo",
     )
     val densidade = LocalDensity.current
     BoxWithConstraints(
-        Modifier.fillMaxSize().consumirToque().alpha(alfaSaida)
+        Modifier.fillMaxSize().consumirToque()
+            .graphicsLayer { alpha = alfaSaida.value }
             .semantics(mergeDescendants = true) {
                 paneTitle = "Bem-vindo"
                 liveRegion = LiveRegionMode.Polite
@@ -4235,9 +4349,11 @@ fun BemVindo(
                     15,
                     FontWeight.Bold,
                     Color(0xFFBFDBFE),
-                    Modifier
-                        .offset(y = (16f * (1f - alfaTitulo)).dp)
-                        .alpha(alfaTitulo),
+                    Modifier.graphicsLayer {
+                        translationY =
+                            (16f * (1f - alfaTitulo.value)).dp.toPx()
+                        alpha = alfaTitulo.value
+                    },
                     alinhamento = TextAlign.Center,
                     espacamento = 3.3f,
                 )
@@ -4248,9 +4364,13 @@ fun BemVindo(
                     Color.White,
                     Modifier
                         .padding(top = 10.dp)
-                        .offset(y = (16f * (1f - alfaNome)).dp)
-                        .alpha(alfaNome),
+                        .graphicsLayer {
+                            translationY =
+                                (16f * (1f - alfaNome.value)).dp.toPx()
+                            alpha = alfaNome.value
+                        },
                     alinhamento = TextAlign.Center,
+                    espacamento = -0.72f,
                     maxLinhas = 2,
                 )
             }
@@ -4284,6 +4404,9 @@ fun QuadradosSubindo() {
         }
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
+        val densidadeQuadrados = LocalDensity.current
+        val larguraPx = with(densidadeQuadrados) { maxWidth.toPx() }
+        val alturaPx = with(densidadeQuadrados) { maxHeight.toPx() }
         quadrados.forEach { q ->
             val progresso = remember { Animatable(0f) }
             LaunchedEffect(Unit) {
@@ -4293,29 +4416,27 @@ fun QuadradosSubindo() {
                     tween(q.duracaoMs, easing = CubicBezierEasing(0.2f, 0.7f, 0.3f, 1f)),
                 )
             }
-            val p = progresso.value
             Box(
                 Modifier
                     .align(Alignment.BottomStart)
-                    .offset(
-                        x = maxWidth * (q.esquerdaPct / 100f),
-                        y = -maxHeight * 0.75f * p,
-                    )
                     .size(q.tamanho.dp)
-                    .alpha(
-                        when {
+                    .graphicsLayer {
+                        val p = progresso.value
+                        translationX = larguraPx * (q.esquerdaPct / 100f)
+                        translationY = -alturaPx * 0.75f * p
+                        alpha = when {
                             p < 0.18f -> p / 0.18f * 0.95f
                             else -> (1f - p) / 0.82f * 0.95f
-                        },
-                    )
+                        }
+                        rotationZ = p * q.giro
+                    }
                     .background(
                         if (q.verde) {
                             VerdeAzulado
                         } else {
                             Color(0xFFBFDBFE).copy(alpha = 0.85f)
                         },
-                    )
-                    .graphicsLayer { rotationZ = p * q.giro },
+                    ),
             )
         }
     }
