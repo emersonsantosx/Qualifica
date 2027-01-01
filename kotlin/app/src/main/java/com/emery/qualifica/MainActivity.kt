@@ -114,8 +114,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.googlefonts.Font
-import androidx.compose.ui.text.googlefonts.GoogleFont
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -151,18 +150,14 @@ val CinzaTexto = Color(0xFF64748B)
 val Borda = Color(0xFFE8EEF6)
 val VerdeWhats = Color(0xFF25D366)
 
-private val FontProvider = GoogleFont.Provider(
-    providerAuthority = "com.google.android.gms.fonts",
-    providerPackage = "com.google.android.gms",
-    certificates = R.array.com_google_android_gms_fonts_certs,
-)
-private val InterFont = GoogleFont("Inter")
+// Inter embutida no APK pelo build (pesos 400 a 800), licenca OFL nos
+// assets. Funciona offline desde a primeira abertura, sem Google Fonts.
 val FonteInter = FontFamily(
-    Font(googleFont = InterFont, fontProvider = FontProvider, weight = FontWeight.Normal),
-    Font(googleFont = InterFont, fontProvider = FontProvider, weight = FontWeight.Medium),
-    Font(googleFont = InterFont, fontProvider = FontProvider, weight = FontWeight.SemiBold),
-    Font(googleFont = InterFont, fontProvider = FontProvider, weight = FontWeight.Bold),
-    Font(googleFont = InterFont, fontProvider = FontProvider, weight = FontWeight.ExtraBold),
+    Font(R.font.inter_regular, FontWeight.Normal),
+    Font(R.font.inter_medium, FontWeight.Medium),
+    Font(R.font.inter_semibold, FontWeight.SemiBold),
+    Font(R.font.inter_bold, FontWeight.Bold),
+    Font(R.font.inter_extrabold, FontWeight.ExtraBold),
 )
 
 enum class Tela { INICIO, FORM, HISTORICO, CONFIG }

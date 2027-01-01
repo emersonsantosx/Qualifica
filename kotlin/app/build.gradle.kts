@@ -1,6 +1,10 @@
+import java.net.URI
+import java.security.MessageDigest
 import java.util.Base64
+import java.util.zip.ZipInputStream
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputDirectory
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.TaskAction
@@ -37,6 +41,77 @@ abstract class DecodificarLogos : DefaultTask() {
     }
 }
 
+
+// Inter embutida no APK para funcionar offline desde a primeira
+// abertura. O binario da fonte nao passa pelo push de texto, entao o
+// build baixa o pacote oficial do rsms/inter, confere o SHA-256 e
+// extrai so os pesos usados (400, 500, 600, 700 e 800) mais a licenca
+// OFL, que vai nos assets. Nada de Google Fonts em tempo de execucao.
+abstract class BaixarInter : DefaultTask() {
+    @get:Input
+    abstract val url: org.gradle.api.provider.Property<String>
+
+    @get:Input
+    abstract val sha256: org.gradle.api.provider.Property<String>
+
+    @get:OutputDirectory
+    abstract val destinoRes: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val destinoAssets: DirectoryProperty
+
+    @TaskAction
+    fun executar() {
+        val pesos = mapOf(
+            "extras/ttf/Inter-Regular.ttf" to "inter_regular.ttf",
+            "extras/ttf/Inter-Medium.ttf" to "inter_medium.ttf",
+            "extras/ttf/Inter-SemiBold.ttf" to "inter_semibold.ttf",
+            "extras/ttf/Inter-Bold.ttf" to "inter_bold.ttf",
+            "extras/ttf/Inter-ExtraBold.ttf" to "inter_extrabold.ttf",
+        )
+        val pastaFontes = destinoRes.get().asFile.resolve("font")
+        pastaFontes.mkdirs()
+        val pastaAssets = destinoAssets.get().asFile
+        pastaAssets.mkdirs()
+        val digest = MessageDigest.getInstance("SHA-256")
+        val encontrados = mutableSetOf<String>()
+        URI(url.get()).toURL().openStream().use { entrada ->
+            val conferindo = java.security.DigestInputStream(entrada, digest)
+            ZipInputStream(conferindo).use { zip ->
+                var item = zip.nextEntry
+                while (item != null) {
+                    val destino = when {
+                        item.name in pesos ->
+                            pastaFontes.resolve(pesos.getValue(item.name))
+                        item.name == "LICENSE.txt" ->
+                            pastaAssets.resolve("inter-licenca.txt")
+                        else -> null
+                    }
+                    if (destino != null) {
+                        destino.outputStream().use { zip.copyTo(it) }
+                        encontrados += item.name
+                    }
+                    item = zip.nextEntry
+                }
+            }
+        }
+        val obtido = digest.digest().joinToString("") { "%02x".format(it) }
+        check(obtido == sha256.get()) {
+            "SHA-256 do pacote da Inter nao confere: $obtido"
+        }
+        check(encontrados.containsAll(pesos.keys + "LICENSE.txt")) {
+            "Pacote da Inter sem todos os pesos: $encontrados"
+        }
+    }
+}
+
+val baixarInter = tasks.register<BaixarInter>("baixarInter") {
+    url.set("https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip")
+    sha256.set("9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e")
+    destinoRes.set(layout.buildDirectory.dir("generated/inter/res"))
+    destinoAssets.set(layout.buildDirectory.dir("generated/inter/assets"))
+}
+
 val decodificarLogos = tasks.register<DecodificarLogos>("decodificarLogos") {
     origem.set(rootProject.layout.projectDirectory.dir("assets-src"))
     destino.set(layout.buildDirectory.dir("generated/logos/res"))
@@ -47,6 +122,14 @@ androidComponents {
         variante.sources.res?.addGeneratedSourceDirectory(
             decodificarLogos,
             DecodificarLogos::destino,
+        )
+        variante.sources.res?.addGeneratedSourceDirectory(
+            baixarInter,
+            BaixarInter::destinoRes,
+        )
+        variante.sources.assets?.addGeneratedSourceDirectory(
+            baixarInter,
+            BaixarInter::destinoAssets,
         )
     }
 }
@@ -97,7 +180,6 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.animation:animation")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.ui:ui-text-google-fonts")
     implementation("dev.chrisbanes.haze:haze:1.7.3")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
