@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Backup automatico no Android 8 a 11 (API 26 a 30).
+     So entra o que esta incluido aqui: o arquivo de dados com os
+     alunos e as preferencias de migracao e de avisos. Ficam de fora
+     de proposito o temporario de gravacao, a copia corrompida, a
+     copia de antes de importar e as preferencias de permissoes,
+     que sao do aparelho (notificacao e alarme exato se pedem de
+     novo no aparelho novo). -->
+<full-backup-content>
+    <include domain="file" path="qualifica-dados.json" />
+    <include domain="sharedpref" path="migracao.xml" />
+    <include domain="sharedpref" path="avisos.xml" />
+    <exclude domain="file" path="qualifica-dados.json.tmp" />
+    <exclude domain="file" path="qualifica-dados.corrompido.json" />
+    <exclude domain="file" path="qualifica-dados.antes-importar.json" />
+    <exclude domain="sharedpref" path="permissoes.xml" />
+</full-backup-content>

@@ -11,8 +11,15 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
 
+    <!-- Backup consciente: regras explicitas levam os alunos
+         (qualifica-dados.json) e as preferencias de migracao/avisos na
+         troca de aparelho, sem temporarios nem copia corrompida.
+         dataExtractionRules vale do Android 12 (API 31) em diante,
+         fullBackupContent do Android 8 ao 11 (API 26 a 30). -->
     <application
         android:allowBackup="true"
+        android:dataExtractionRules="@xml/extracao_regras"
+        android:fullBackupContent="@xml/backup_regras"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="Qualifica"
@@ -21,7 +28,7 @@
 
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode|fontScale|density|screenLayout|smallestScreenSize|layoutDirection|locale|keyboard"
             android:exported="true"
             android:launchMode="singleTop"
             android:screenOrientation="portrait"

@@ -194,3 +194,71 @@ Condição do Emerson: não deixar nada para trás.
   preservando foco e teclado; rascunho nasce no toque que abre a
   tela, sem efeito colateral na composicao; abertura com tempo
   limite de 8 s se a migracao travar, sem gravar por cima.
+
+## Quarta passada (2027-01-01, mesma 2.0.0): manifest, backup, build e workflow
+
+Itens editados nesta passada, para conferir e marcar apos o CI verde
+e o teste no aparelho. Mesma versao, mesma identidade, nenhum .kt
+tocado.
+
+### Manifest e recursos
+- [ ] configChanges com fontScale, density, screenLayout,
+  smallestScreenSize, layoutDirection, locale e keyboard somados
+  aos existentes; retrato continua travado
+- [ ] Backup explicito: dataExtractionRules (API 31+, nuvem e
+  transferencia) e fullBackupContent (API 26 a 30) levando
+  qualifica-dados.json e as preferencias migracao/avisos, sem
+  temporario, copia corrompida, copia de antes de importar nem
+  preferencias de permissoes (do aparelho)
+- [ ] arquivos.xml sem files-path "."; so Download/ para o
+  compartilhamento do backup
+
+### Gradle
+- [ ] kotlinx-coroutines-android explicita em 1.7.3, mesma versao
+  que lifecycle/Compose ja traziam; AGP, Gradle e Kotlin intactos
+- [ ] Download da Inter com teto de 256 MB, ate 3 tentativas em
+  falha de rede/429/5xx/SHA divergente e cache do pacote
+  conferido por SHA entre builds
+
+### Assinatura
+- [ ] assinar-apk.sh sem chave fixa falha, sem gerar APK temporario
+  com nome oficial; mensagem fala do Qualifica, nao de jogo
+- [ ] build-tools 36.0.0 preferido quando existe
+
+### Workflow
+- [ ] Conferencia de versionCode 20000, sdkVersion 26 e
+  targetSdkVersion 36 no selo do APK
+- [ ] permissions contents: read, concurrency por branch e
+  timeout de 30 minutos
+- [ ] Artefato com SHA curto no nome; mapping.txt e relatorios de
+  teste guardados em falha
+- [ ] Cache da Inter chaveado pelo SHA-256 do pacote
+- [ ] zipalign -c -P 16 conferindo 16 KB: reprovar falha o build,
+  ferramenta sem suporte a -P so avisa
+
+### Validacao local desta passada
+- [ ] XML, YAML e bash -n validados (detalhe no relatorio da passada)
+- [ ] CI verde com o workflow novo colado
+- [ ] Teste no aparelho: troca de tamanho de fonte/idioma sem
+  recriar a tela, backup/restauracao e instalacao por cima
+
+### Dados, migracao e avisos (quarta passada)
+- [ ] Migracao le https://localhost/ primeiro e file:// depois;
+  vazio so confirmado com as duas origens vazias
+- [ ] Recuperacao uma vez para quem gravou vazio pela origem errada,
+  sem sobrescrever alunos atuais; falha mantem pendente
+- [ ] WhatsApp exige 10/11 digitos apos 55/0055, sem truncar
+- [ ] Aviso perdido datado, so registra avisado se mostrar, receiver
+  valida action/chave/aluno/pago, renovacao silenciosa de 30 dias
+- [ ] Tetos de importacao, dia 0 vira 10, instante com fuso
+  normalizado, escrita atomica com trava unica
+
+### Interface (quarta passada)
+- [ ] Busca fixa abaixo do cabecalho e tocavel
+- [ ] Formulario congelado na saida, cartoes sobem na entrada,
+  aviso novo sem quadro anterior, voltar na saida nao fecha gaveta
+- [ ] Trava Recebi/Desfazer/WhatsApp, cascata invisivel sem toque
+- [ ] gravar com aviso de falha, import/export sem concorrencia
+  silenciosa, vazio condicional, alvos e alturas corrigidos
+- [ ] Teclado aciona botoes com anel de foco, camadas modais isolam
+  fundo para TalkBack/teclado, animacoes nao repetem ao rolar

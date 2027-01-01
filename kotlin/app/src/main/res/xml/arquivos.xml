@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- So o backup nos Downloads publicos e compartilhado pelo
+     FileProvider (Android 8 e 9 gravam ali; do Android 10 em diante
+     o compartilhamento usa a URI do MediaStore). Nada da pasta
+     interna do app e exposto. -->
 <paths>
     <external-path name="downloads" path="Download/" />
-    <files-path name="arquivos" path="." />
 </paths>
