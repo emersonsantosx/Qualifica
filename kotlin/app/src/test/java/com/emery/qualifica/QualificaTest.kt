@@ -1,6 +1,7 @@
 package com.emery.qualifica
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -333,9 +334,38 @@ class QualificaTest {
     @Test
     fun whats0055ETetoDeDigitos() {
         assertEquals("5591999999999", numeroWhats("0055 91 99999-9999"))
-        assertEquals("5591999999999", numeroWhats("1234565591999999999"))
+        // Digito excedente nao trunca para numero de outra pessoa.
+        assertEquals("", numeroWhats("1234565591999999999"))
         assertEquals(150.0, parseValor("R$ 150,00"), 0.001)
         assertEquals(1500.0, parseValor("r$1.500,00"), 0.001)
+    }
+
+    @Test
+    fun whatsValidaDezOuOnzeDigitos() {
+        assertTrue(whatsValido("(91) 99999-9999"))
+        assertTrue(whatsValido("(91) 3333-4444"))
+        assertTrue(whatsValido("+55 91 3333-4444"))
+        assertTrue(whatsValido("0055 91 3333-4444"))
+        // DDD 55 e DDD, nao codigo do pais.
+        assertEquals("5555999999999", numeroWhats("(55) 99999-9999"))
+        // Um digito a mais, com ou sem pais, invalida.
+        assertFalse(whatsValido("91 999999-9999"))
+        assertFalse(whatsValido("+55 91 999999-9999"))
+        assertFalse(whatsValido("0055 91 999999-9999"))
+        assertFalse(whatsValido("99999-9999"))
+        assertEquals("", numeroWhats("91 999999-9999"))
+        // Importacao estrita e migracao tolerante usam a mesma regra.
+        assertNull(
+            dadosDeJson(
+                """{"alunos":[{"nome":"Ana","whats":"919999999999","dia":5}]}""",
+            ),
+        )
+        val r = dadosDeJsonTolerante(
+            """{"alunos":[{"nome":"Ana","whats":"919999999999","dia":5},""" +
+                """{"nome":"Bia","whats":"91999999999","dia":5}]}""",
+        )!!
+        assertEquals(1, r.dados.alunos.size)
+        assertEquals(1, r.descartados)
     }
 
     @Test
@@ -409,6 +439,144 @@ class QualificaTest {
         // Lista longa ou filtro: sem espera, sem buraco.
         assertEquals(-1, atrasoCascata(8))
         assertEquals(-1, atrasoCascata(50))
+    }
+
+    @Test
+    fun tetosDeImportacaoEstrita() {
+        val muitos = (1..MAX_ALUNOS + 1).joinToString(",") {
+            """{"nome":"A$it","whats":"91999999999","dia":5}"""
+        }
+        assertNull(dadosDeJson("""{"alunos":[$muitos]}"""))
+        assertNull(
+            dadosDeJson(
+                """{"alunos":[{"nome":"${"A".repeat(MAX_NOME + 1)}",""" +
+                    """"whats":"91999999999","dia":5}]}""",
+            ),
+        )
+        assertNull(
+            dadosDeJson(
+                """{"msgs":{"antes":"${"x".repeat(MAX_MSG + 1)}"},"alunos":[]}""",
+            ),
+        )
+        // Valor acima do teto nao importa.
+        assertNull(
+            dadosDeJson(
+                """{"valores":{"Informática Básica":${MAX_VALOR + 1}},"alunos":[]}""",
+            ),
+        )
+        assertEquals(MAX_VALOR, parseValor("999999999"), 0.001)
+    }
+
+    @Test
+    fun tetosDeMigracaoTolerante() {
+        val muitos = (1..MAX_ALUNOS + 5).joinToString(",") {
+            """{"nome":"A$it","whats":"91999999999","dia":5}"""
+        }
+        val r = dadosDeJsonTolerante("""{"alunos":[$muitos]}""")!!
+        assertEquals(MAX_ALUNOS, r.dados.alunos.size)
+        assertEquals(5, r.descartados)
+        val longo = dadosDeJsonTolerante(
+            """{"nomeUsuario":"${"N".repeat(200)}",""" +
+                """"valores":{"Informática Básica":999999999},""" +
+                """"msgs":{"antes":"${"x".repeat(2000)}"},""" +
+                """"alunos":[{"nome":"${"A".repeat(200)}",""" +
+                """"whats":"91999999999","dia":5}]}""",
+        )!!
+        assertEquals(MAX_NOME, longo.dados.nomeUsuario!!.length)
+        assertEquals(MAX_MSG, longo.dados.msgAntes.length)
+        assertEquals(MAX_NOME, longo.dados.alunos[0].nome.length)
+        // Valor absurdo cai para o padrao, nao entra no aplicativo.
+        assertEquals(150.0, longo.dados.valores[CURSO_BASICA]!!, 0.001)
+    }
+
+    @Test
+    fun diaZeroNaLeituraViraDez() {
+        val estrito = dadosDeJson(
+            """{"alunos":[{"nome":"Ana","whats":"91999999999","dia":0},""" +
+                """{"nome":"Bia","whats":"91999999999","dia":"0"}]}""",
+        )!!
+        assertEquals(10, estrito.alunos[0].dia)
+        assertEquals(10, estrito.alunos[1].dia)
+        assertNull(
+            dadosDeJson(
+                """{"alunos":[{"nome":"Ana","whats":"91999999999","dia":-1}]}""",
+            ),
+        )
+        val tolerante = dadosDeJsonTolerante(
+            """{"alunos":[{"nome":"Ana","whats":"91999999999","dia":0}]}""",
+        )!!
+        assertEquals(10, tolerante.dados.alunos[0].dia)
+    }
+
+    @Test
+    fun instanteComFusoNormalizaParaUtc() {
+        assertEquals(
+            "2027-01-05T15:00:00Z",
+            normalizarInstante("2027-01-05T12:00:00-03:00"),
+        )
+        assertEquals(
+            "2027-01-05T12:00:00Z",
+            normalizarInstante("2027-01-05T12:00:00Z"),
+        )
+        assertNull(normalizarInstante("2027-01-05T12:00:00"))
+        assertNull(normalizarInstante("ontem"))
+        val estrito = dadosDeJson(
+            """{"alunos":[{"nome":"Ana","whats":"91999999999","dia":5,""" +
+                """"pagos":{"2027-01":"2027-01-05T12:00:00-03:00"}}]}""",
+        )!!
+        assertEquals(
+            "2027-01-05T15:00:00Z",
+            estrito.alunos[0].pagos["2027-01"],
+        )
+        val tolerante = dadosDeJsonTolerante(
+            """{"alunos":[{"nome":"Ana","whats":"91999999999","dia":5,""" +
+                """"pagos":{"2027-01":"2027-01-05T12:00:00-03:00"}}]}""",
+        )!!
+        assertEquals(
+            "2027-01-05T15:00:00Z",
+            tolerante.dados.alunos[0].pagos["2027-01"],
+        )
+    }
+
+    @Test
+    fun textoAvisoDatadoPeloDiaReal() {
+        val venc = LocalDate.of(2027, 1, 31)
+        // Virada de mes: dia 1 nao diz "vence hoje".
+        val virada = tituloTextoAviso("Ana", venc, LocalDate.of(2027, 2, 1))
+        assertEquals("Mensalidade vencida", virada.first)
+        assertTrue(virada.second.contains("venceu ontem, dia 31/01"))
+        val doisDias = tituloTextoAviso(
+            "Ana",
+            LocalDate.of(2027, 1, 10),
+            LocalDate.of(2027, 1, 12),
+        )
+        assertTrue(doisDias.second.contains("venceu dia 10/01, ha 2 dias"))
+        assertTrue(
+            tituloTextoAviso("Ana", venc, venc).second
+                .contains("vence hoje, dia 31/01"),
+        )
+        assertTrue(
+            tituloTextoAviso("Ana", venc, LocalDate.of(2027, 1, 30))
+                .second.contains("vence amanha, dia 31/01"),
+        )
+        assertTrue(
+            tituloTextoAviso("Ana", venc, LocalDate.of(2027, 1, 28))
+                .first.contains("vence em 3 dias"),
+        )
+        // Lembrete perdido na virada de mes usa o texto datado.
+        val d = Dados()
+        d.alunos.add(aluno(31, inicio = "2027-01"))
+        val perdidos = avisosPerdidos(d, LocalDateTime.of(2027, 2, 1, 9, 0))
+        assertEquals(1, perdidos.size)
+        assertTrue(perdidos[0].texto.contains("venceu ontem, dia 31/01"))
+    }
+
+    @Test
+    fun renovacaoSilenciosaRolaHorizonte() {
+        assertEquals(
+            LocalDateTime.of(2027, 2, 14, 6, 0),
+            quandoRenovacao(LocalDateTime.of(2027, 1, 15, 23, 0)),
+        )
     }
 
     @Test

@@ -45,6 +45,15 @@ data class Dados(
     val alunos: MutableList<Aluno> = mutableListOf(),
 )
 
+// Tetos de leitura (backup e migracao): arquivo fora disso nao e uso
+// real de uma escola e nao pode travar a abertura nem a importacao.
+const val MAX_ALUNOS = 2000
+const val MAX_NOME = 120
+const val MAX_CURSO = 80
+const val MAX_MSG = 1000
+const val MAX_PAGOS_POR_ALUNO = 600
+const val MAX_VALOR = 100000.0
+
 fun chaveMes(mes: YearMonth): String =
     "%04d-%02d".format(mes.year, mes.monthValue)
 
@@ -53,10 +62,28 @@ fun chaveMes(data: LocalDate): String = chaveMes(YearMonth.from(data))
 // Pagamento so conta com instante de verdade gravado: texto qualquer
 // no campo pagos nao marca pago no selo, no resumo, no historico nem
 // cancela aviso.
-fun instanteValido(texto: String?): Boolean {
-    if (texto.isNullOrBlank()) return false
-    return runCatching { java.time.Instant.parse(texto) }.isSuccess ||
-        runCatching { java.time.OffsetDateTime.parse(texto) }.isSuccess
+// Instante com fuso ("2027-01-05T12:00:00-03:00") e normalizado para
+// UTC ("...T15:00:00Z") na leitura: o historico le com Instant.parse e
+// nao pode tropecar num offset que a leitura aceitou. Sem fuso continua
+// invalido, porque nao da para saber a que hora o pagamento aconteceu.
+fun normalizarInstante(texto: String?): String? {
+    val limpo = texto?.trim().orEmpty()
+    if (limpo.isEmpty() || limpo.length > 64) return null
+    runCatching { return java.time.Instant.parse(limpo).toString() }
+    return runCatching {
+        java.time.OffsetDateTime.parse(limpo).toInstant().toString()
+    }.getOrNull()
+}
+
+fun instanteValido(texto: String?): Boolean =
+    normalizarInstante(texto) != null
+
+// Mes legivel e dentro de uma faixa real: "2027-01".
+fun mesValido(texto: String): Boolean {
+    if (texto.length != 7) return false
+    val mes = runCatching { YearMonth.parse(texto) }.getOrNull()
+        ?: return false
+    return mes.year in 1900..2200
 }
 
 fun pagoNoMes(a: Aluno, chave: String): Boolean =
@@ -82,7 +109,8 @@ fun parseValor(v: String): Double {
             texto.substringAfter('.').length in 1..2 -> texto
         else -> texto.replace(".", "")
     }
-    return normalizado.toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
+    val valor = normalizado.toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
+    return valor.coerceIn(0.0, MAX_VALOR)
 }
 
 fun valorDoAluno(dados: Dados, a: Aluno): Double =
@@ -133,14 +161,14 @@ fun status(a: Aluno, hoje: LocalDate = LocalDate.now()): Status {
         )
         else -> Status(
             TipoStatus.FUTURO,
-            "VENCE DIA ${minOf(a.dia, YearMonth.from(hoje).lengthOfMonth())}",
+            "VENCE DIA ${dataVencimento(a, YearMonth.from(hoje)).dayOfMonth}",
             dias,
         )
     }
 }
 
 fun dataVencimento(a: Aluno, mes: YearMonth): LocalDate =
-    mes.atDay(minOf(a.dia, mes.lengthOfMonth()))
+    mes.atDay(a.dia.coerceIn(1, mes.lengthOfMonth()))
 
 // Mensagem de cobranca igual a do Cordova: escolhe antes/hoje/depois pela
 // distancia ate o vencimento do mes de referencia (o mes de inicio, se o
@@ -169,16 +197,24 @@ fun mensagemCobranca(dados: Dados, a: Aluno, hoje: LocalDate = LocalDate.now()):
         .replace("há 1 dias", "há 1 dia")
 }
 
-fun numeroWhats(whats: String): String {
+// Digitos nacionais (DDD + numero) ou null se nao for numero brasileiro
+// de 10 ou 11 digitos. Remove o codigo do pais 55 ou 0055 uma vez;
+// digito excedente invalida em vez de truncar para um numero errado de
+// outra pessoa. DDD 55 com 11 digitos continua sendo DDD, nao pais.
+fun digitosWhats(whats: String): String? {
     var dig = whats.filter { it.isDigit() }
     // 0055 e o mesmo codigo do pais discado com zeros na frente.
     if (dig.startsWith("0055")) dig = dig.drop(4)
-    if (dig.length > 11 && dig.startsWith("55")) dig = dig.drop(2)
-    // Teto de digitos: numero brasileiro tem no maximo 11 com DDD;
-    // digito a mais na frente e sobra de digitacao, nao parte dele.
-    if (dig.length > 11) dig = dig.takeLast(11)
-    return "55$dig"
+    if (dig.length in 12..13 && dig.startsWith("55")) dig = dig.drop(2)
+    return dig.takeIf { it.length in 10..11 }
 }
+
+fun whatsValido(whats: String): Boolean = digitosWhats(whats) != null
+
+// Numero para o wa.me, com pais. Vazio quando o numero e invalido:
+// quem chama confere whatsValido antes de abrir o WhatsApp.
+fun numeroWhats(whats: String): String =
+    digitosWhats(whats)?.let { "55$it" }.orEmpty()
 
 fun iniciais(nome: String): String =
     nome.split(" ").filter { it.isNotEmpty() }
@@ -246,11 +282,14 @@ fun dadosDeJson(texto: String): Dados? {
     fun numeroDe(obj: JSONObject, chave: String): Double? {
         if (!obj.has(chave) || obj.isNull(chave)) return null
         val v = obj.opt(chave) as? Number ?: return null
-        return v.toDouble().takeIf { it.isFinite() && it >= 0 }
+        return v.toDouble().takeIf {
+            it.isFinite() && it >= 0 && it <= MAX_VALOR
+        }
     }
     val d = Dados()
     if (o.has("nomeUsuario") && !o.isNull("nomeUsuario")) {
         val nome = o.opt("nomeUsuario") as? String ?: return null
+        if (nome.length > MAX_NOME) return null
         d.nomeUsuario = nome.trim().ifEmpty { null }
     }
     val valorAntigo = if (o.has("valor") && !o.isNull("valor")) {
@@ -260,10 +299,12 @@ fun dadosDeJson(texto: String): Dados? {
     }
     if (o.has("valores") && !o.isNull("valores")) {
         val v = o.optJSONObject("valores") ?: return null
+        if (v.length() > 10) return null
         val lidos = mutableMapOf<String, Double>()
         val chaves = v.keys()
         while (chaves.hasNext()) {
             val k = chaves.next()
+            if (k.length > MAX_CURSO) return null
             lidos[k] = numeroDe(v, k) ?: return null
         }
         // Valor zero nao e mensalidade: cai para o outro curso, para o
@@ -285,12 +326,16 @@ fun dadosDeJson(texto: String): Dados? {
         val m = o.optJSONObject("msgs") ?: return null
         // Mensagem vazia vira a padrao: cobranca em branco nao ajuda.
         d.msgAntes = (textoDe(m, "antes") ?: return null)
-            .ifBlank { MSG_ANTES_PADRAO }
+            .takeIf { it.length <= MAX_MSG }?.ifBlank { MSG_ANTES_PADRAO }
+            ?: return null
         d.msgHoje = (textoDe(m, "hoje") ?: return null)
-            .ifBlank { MSG_HOJE_PADRAO }
+            .takeIf { it.length <= MAX_MSG }?.ifBlank { MSG_HOJE_PADRAO }
+            ?: return null
         d.msgDepois = (textoDe(m, "depois") ?: return null)
-            .ifBlank { MSG_DEPOIS_PADRAO }
+            .takeIf { it.length <= MAX_MSG }?.ifBlank { MSG_DEPOIS_PADRAO }
+            ?: return null
     }
+    if (arr.length() > MAX_ALUNOS) return null
     for (i in 0 until arr.length()) {
         val aj = arr.optJSONObject(i) ?: return null
         val nome = textoDe(aj, "nome") ?: return null
@@ -298,32 +343,41 @@ fun dadosDeJson(texto: String): Dados? {
         val whats = textoDe(aj, "whats") ?: return null
         val cursoLido = textoDe(aj, "curso") ?: return null
         val inicioLido = textoDe(aj, "inicio") ?: return null
-        if (nome.isBlank() || whats.filter { it.isDigit() }.length < 10) return null
-        if (inicioLido.isNotEmpty() &&
-            runCatching { YearMonth.parse(inicioLido) }.isFailure
+        if (nome.isBlank() || nome.length > MAX_NOME ||
+            resp.length > MAX_NOME || whats.length > 32 ||
+            cursoLido.length > MAX_CURSO
         ) return null
+        if (!whatsValido(whats)) return null
+        if (inicioLido.isNotEmpty() && !mesValido(inicioLido)) return null
         val dia = when (val bruto = aj.opt("dia")) {
             null, JSONObject.NULL -> 10
             is Number -> {
                 val valor = bruto.toDouble()
-                if (valor % 1.0 != 0.0 || valor !in 1.0..31.0) return null
-                valor.toInt()
+                // Dia 0 vira 10, como o formulario e o app antigo
+                // (Number(...) || 10); fora de 0..31 continua invalido.
+                if (valor % 1.0 != 0.0 || valor !in 0.0..31.0) return null
+                if (valor == 0.0) 10 else valor.toInt()
             }
-            is String -> bruto.toIntOrNull()?.takeIf { it in 1..31 } ?: return null
+            is String -> when (val lido = bruto.trim().toIntOrNull()) {
+                0 -> 10
+                in 1..31 -> lido!!
+                else -> return null
+            }
             else -> return null
         }
         val pagos = mutableMapOf<String, String>()
         if (aj.has("pagos") && !aj.isNull("pagos")) {
             val pj = aj.optJSONObject("pagos") ?: return null
+            if (pj.length() > MAX_PAGOS_POR_ALUNO) return null
             val chaves = pj.keys()
             while (chaves.hasNext()) {
                 val k = chaves.next()
                 val quando = pj.opt(k) as? String ?: return null
-                // So instante valido em mes legivel marca pago.
-                if (instanteValido(quando) &&
-                    runCatching { YearMonth.parse(k) }.isSuccess
-                ) {
-                    pagos[k] = quando
+                // So instante valido em mes legivel marca pago, ja
+                // normalizado para UTC.
+                val normalizado = normalizarInstante(quando)
+                if (normalizado != null && mesValido(k)) {
+                    pagos[k] = normalizado
                 }
             }
         }
@@ -359,31 +413,40 @@ fun dadosDeJsonTolerante(texto: String): ResultadoMigracao? {
     val arr = o.optJSONArray("alunos") ?: return null
     val d = Dados()
     d.nomeUsuario = (o.opt("nomeUsuario") as? String)
-        ?.trim()?.ifEmpty { null }
+        ?.trim()?.take(MAX_NOME)?.ifEmpty { null }
     val valorAntigo = (o.opt("valor") as? Number)?.toDouble()
-        ?.takeIf { it.isFinite() && it > 0 }
+        ?.takeIf { it.isFinite() && it > 0 && it <= MAX_VALOR }
     val valores = o.optJSONObject("valores")
     fun valorLido(curso: String): Double? =
         (valores?.opt(curso) as? Number)?.toDouble()
-            ?.takeIf { it.isFinite() && it > 0 }
+            ?.takeIf { it.isFinite() && it > 0 && it <= MAX_VALOR }
     d.valores[CURSO_BASICA] = valorLido(CURSO_BASICA)
         ?: valorLido(CURSO_AVANCADA) ?: valorAntigo ?: 150.0
     d.valores[CURSO_AVANCADA] = valorLido(CURSO_AVANCADA)
         ?: valorLido(CURSO_BASICA) ?: valorAntigo ?: 200.0
     val msgs = o.optJSONObject("msgs")
     fun msgLida(chave: String, padrao: String): String =
-        (msgs?.opt(chave) as? String)?.ifBlank { padrao } ?: padrao
+        (msgs?.opt(chave) as? String)?.take(MAX_MSG)
+            ?.ifBlank { padrao } ?: padrao
     d.msgAntes = msgLida("antes", MSG_ANTES_PADRAO)
     d.msgHoje = msgLida("hoje", MSG_HOJE_PADRAO)
     d.msgDepois = msgLida("depois", MSG_DEPOIS_PADRAO)
     var descartados = 0
-    for (i in 0 until arr.length()) {
+    // Alem do teto, o excedente conta como descartado em vez de travar.
+    if (arr.length() > MAX_ALUNOS) descartados += arr.length() - MAX_ALUNOS
+    for (i in 0 until minOf(arr.length(), MAX_ALUNOS)) {
         val aj = arr.optJSONObject(i)
         val nome = (aj?.opt("nome") as? String)?.trim().orEmpty()
-        val whats = (aj?.opt("whats") as? String)?.trim().orEmpty()
-        if (aj == null || nome.isEmpty() ||
-            whats.filter { it.isDigit() }.length < 10
-        ) {
+            .take(MAX_NOME)
+        val whatsBruto = (aj?.opt("whats") as? String)?.trim().orEmpty()
+        // Numero valido mas com formatacao longa demais guarda so os
+        // digitos nacionais, sem cortar numero de ninguem.
+        val whats = if (whatsBruto.length <= 32) {
+            whatsBruto
+        } else {
+            digitosWhats(whatsBruto).orEmpty()
+        }
+        if (aj == null || nome.isEmpty() || !whatsValido(whats)) {
             descartados++
             continue
         }
@@ -397,27 +460,30 @@ fun dadosDeJsonTolerante(texto: String): ResultadoMigracao? {
         val pj = aj.optJSONObject("pagos")
         if (pj != null) {
             val chaves = pj.keys()
-            while (chaves.hasNext()) {
+            while (chaves.hasNext() && pagos.size < MAX_PAGOS_POR_ALUNO) {
                 val k = chaves.next()
-                val quando = pj.opt(k) as? String
-                if (instanteValido(quando) &&
-                    runCatching { YearMonth.parse(k) }.isSuccess
-                ) {
-                    pagos[k] = quando!!
+                val normalizado = normalizarInstante(pj.opt(k) as? String)
+                if (normalizado != null && mesValido(k)) {
+                    pagos[k] = normalizado
                 }
             }
         }
         d.alunos.add(
             Aluno(
                 nome = nome,
-                resp = (aj.opt("resp") as? String)?.trim().orEmpty(),
+                resp = (aj.opt("resp") as? String)?.trim().orEmpty()
+                    .take(MAX_NOME),
                 whats = whats,
                 curso = (aj.opt("curso") as? String)?.trim()
-                    .orEmpty().ifEmpty { CURSO_BASICA },
-                dia = (diaBruto ?: 10).coerceIn(1, 31),
-                inicio = inicioLido.takeIf {
-                    runCatching { YearMonth.parse(it) }.isSuccess
-                }.orEmpty(),
+                    .orEmpty().take(MAX_CURSO).ifEmpty { CURSO_BASICA },
+                // Dia 0 ou ausente vira 10, como o formulario e o
+                // app antigo; o resto apara para 1..31.
+                dia = if (diaBruto == null || diaBruto == 0) {
+                    10
+                } else {
+                    diaBruto.coerceIn(1, 31)
+                },
+                inicio = inicioLido.takeIf { mesValido(it) }.orEmpty(),
                 pagos = pagos,
             ),
         )
