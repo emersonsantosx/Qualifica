@@ -110,3 +110,39 @@ Condição do Emerson: não deixar nada para trás.
 - [x] Cabecalho fixo sobre a rolagem com desfoque de 20 dp e fundo a 72%, borda ao rolar, veu de reserva abaixo do Android 12.
 - [x] Inter embutida no APK pelo build, pesos 400 a 800, licenca OFL nos assets, offline desde a primeira abertura.
 - [x] Rascunho de cadastro e configuracoes preservado ao sair e voltar, sem gravar sozinho; salvar, excluir e importar limpa.
+
+## Dados e notificações (2027-01-01, mesma 2.0.0)
+
+- [x] Alarme exato (Android 12+): cartão com explicação abrindo a tela do
+  sistema, concessão reagenda pelo receiver de mudança de permissão,
+  recusa guardada sem perguntar a cada abertura.
+- [x] Notificação: recusa guardada, negação definitiva leva às
+  configurações do celular, voltar das configurações reagenda ou guarda
+  a recusa.
+- [x] Migração só na primeira vez de verdade: marcador persistido, dado
+  antigo não ressuscita se o arquivo atual sumir ou corromper.
+- [x] Migração tolerante: aluno antigo fora do padrão não bloqueia os
+  outros, campos aparados e corrigidos, aviso se algo ficou de fora.
+  Importação de backup continua estrita.
+- [x] Erro de JavaScript na migração distinguível de vazio por sentinela
+  em try/catch: erro não grava vazio nem encerra a migração.
+- [x] Importação grava antes de trocar a tela, com cópia de segurança dos
+  dados atuais e limite de tamanho; se falhar, nada muda.
+- [x] Aluno que ainda não começou não mostra WhatsApp nem Recebi, só
+  Editar, coerente com fora de esperado, pendente e avisos.
+- [x] Valor zero importado cai para o outro curso ou padrão, mensagem
+  vazia vira padrão e não salva vazia nas configurações, responsável
+  aparado, pago só com instante válido.
+- [x] Aviso disparado reagenda e renova o horizonte de 4 meses; aviso de
+  hoje ou de 1 dia depois perdido com o aparelho desligado lembra uma
+  vez ao abrir ou ligar, sem duplicar quem já foi avisado.
+- [x] Reagendamento agrupado em 600 ms com pendência persistida; excluir
+  e marcar ou desfazer pagamento reagendam na hora.
+- [x] Menores: VENCE DIA limitado ao mês curto, WhatsApp com teto de
+  dígitos e 0055, abertura pelo pacote do WhatsApp com reserva e aviso,
+  busca do backup só na raiz dos Downloads, valor aceita R$, compartilhar
+  com ClipData, exportar no Android 8 e 9 pede armazenamento na hora.
+- Decisão registrada, virada de mês com atraso: o aviso de 1 dia depois
+  não é agendado quando cai no mês seguinte (vence dia 31, aviso dia 1),
+  para não contradizer a tela do mês novo. Mudar o modelo de atraso
+  entre meses é decisão de produto, não foi mudado.

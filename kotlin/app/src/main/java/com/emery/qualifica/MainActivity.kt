@@ -352,14 +352,14 @@ fun AppQualifica(
                     runCatching { gravarDados(ctx, d) }
                         .onSuccess { marcarMigracaoConcluida(ctx) }
                     if (descartados > 0) {
+                        val quantos = if (descartados == 1) {
+                            "1 cadastro antigo incompleto"
+                        } else {
+                            "$descartados cadastros antigos incompletos"
+                        }
                         aviso = AvisoCartao(
                             "Alguns cadastros ficaram de fora",
-                            "Não foi possível trazer " +
-                                if (descartados == 1) {
-                                    "1 cadastro antigo incompleto. "
-                                } else {
-                                    "$descartados cadastros antigos incompletos. "
-                                } +
+                            "Não foi possível trazer $quantos. " +
                                 "Os demais alunos já estão no aplicativo. " +
                                 "Confira a lista e cadastre de novo quem faltar.",
                         )
@@ -560,11 +560,12 @@ fun AppQualifica(
 
     // Android 8 e 9 (API 26 a 28) gravam nos Downloads publicos so com
     // a permissao de armazenamento pedida na hora de exportar.
+    var exportacaoPendente by remember { mutableStateOf(false) }
     val pedirEscrita = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { ok ->
         if (ok) {
-            exportarBackup()
+            exportacaoPendente = true
         } else {
             aviso = AvisoCartao(
                 "Não foi possível exportar",
@@ -601,6 +602,13 @@ fun AppQualifica(
                 "Não foi possível exportar",
                 "Tente de novo. Se continuar assim, avise o Emerson.",
             )
+        }
+    }
+
+    LaunchedEffect(exportacaoPendente) {
+        if (exportacaoPendente) {
+            exportacaoPendente = false
+            exportarBackup()
         }
     }
 
