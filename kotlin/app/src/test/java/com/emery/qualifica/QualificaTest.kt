@@ -653,6 +653,136 @@ class QualificaTest {
     }
 
     @Test
+    fun backupComLixoDepoisDoObjetoNaoImporta() {
+        val valido =
+            """{"alunos":[{"nome":"Ana","whats":"91999999999","dia":5}]}"""
+        assertEquals(1, dadosDeJson(valido + "\n\n")!!.alunos.size)
+        // Objeto colado ou lixo depois do fim nao importa pela metade.
+        assertNull(dadosDeJson(valido + " lixo"))
+        assertNull(dadosDeJson(valido + valido))
+        // Aninhamento absurdo e arquivo corrompido, nao quebra.
+        assertNull(
+            dadosDeJson(
+                """{"alunos":""" + "[".repeat(50000) + "]".repeat(50000) + "}",
+            ),
+        )
+        assertNull(
+            dadosDeJsonTolerante(
+                """{"alunos":""" + "[".repeat(50000) + "]".repeat(50000) + "}",
+            ),
+        )
+    }
+
+    @Test
+    fun backupEmOutraCodificacaoNaoImportaQuebrado() {
+        val utf8 = lerBackupLimitado(
+            java.io.ByteArrayInputStream(
+                """{"nomeUsuario":"Informática","alunos":[]}"""
+                    .toByteArray(Charsets.UTF_8),
+            ),
+        )
+        assertTrue(utf8.contains("Informática"))
+        // ANSI/Latin-1 decodificado com substituicao trocaria nome e
+        // curso em silencio: recusa como nao reconhecido.
+        var recusou = false
+        try {
+            lerBackupLimitado(
+                java.io.ByteArrayInputStream(
+                    """{"nomeUsuario":"Informática","alunos":[]}"""
+                        .toByteArray(Charsets.ISO_8859_1),
+                ),
+            )
+        } catch (e: IllegalStateException) {
+            recusou = true
+        }
+        assertTrue(recusou)
+    }
+
+    @Test
+    fun valorColadoComEspacoInquebravel() {
+        assertEquals(1500.0, parseValor("R$\u00A01.500,00"), 0.001)
+        assertEquals(1500.0, parseValor("1\u00A0500,00"), 0.001)
+        assertEquals(150.0, parseValor("R$\u202F150,00"), 0.001)
+    }
+
+    @Test
+    fun mensagemNaoSubstituiPlaceholderDoCadastro() {
+        val d = Dados()
+        val a = Aluno(
+            "Ana", "{valor}", "91999999999", CURSO_BASICA, 10, "2027-01",
+        )
+        val texto = mensagemCobranca(d, a, LocalDate.of(2027, 1, 7))
+        assertTrue(texto.startsWith("Olá, {valor}!"))
+        assertTrue(texto.contains("R$ 150,00"))
+    }
+
+    @Test
+    fun whatsComDigitoDeOutroAlfabeto() {
+        // 91 + nove digitos, em algarismos arabico-indicos colados.
+        val colado = "\u0669\u0661" + "\u0669".repeat(9)
+        assertEquals("55" + "91" + "9".repeat(9), numeroWhats(colado))
+    }
+
+    @Test
+    fun valorNaoFinitoNaoDerrubaGravacao() {
+        val d = Dados()
+        d.valores[CURSO_BASICA] = Double.NaN
+        d.valores[CURSO_AVANCADA] = Double.POSITIVE_INFINITY
+        // Serializa sem lancar e a leitura cai para o padrao.
+        val lido = dadosDeJson(dadosParaJson(d))!!
+        assertEquals(150.0, lido.valores[CURSO_BASICA]!!, 0.001)
+        assertEquals(200.0, lido.valores[CURSO_AVANCADA]!!, 0.001)
+    }
+
+    @Test
+    fun cadastroDuplicadoIdenticoAvisaUmaVez() {
+        val d = Dados()
+        repeat(2) {
+            d.alunos.add(
+                Aluno(
+                    "Ana", "", "91999999999", CURSO_BASICA, 10,
+                    "2027-01",
+                ),
+            )
+        }
+        val janeiro = avisosPara(d, LocalDateTime.of(2027, 1, 1, 0, 0))
+            .filter { it.mes == "2027-01" }
+        assertEquals(3, janeiro.size)
+        val perdidos = avisosPerdidos(d, LocalDateTime.of(2027, 1, 11, 9, 0))
+        assertEquals(1, perdidos.size)
+    }
+
+    @Test
+    fun migracaoNaoParteEmojiNoLimite() {
+        val nome = "A".repeat(MAX_NOME - 1) + "\uD83D\uDE00"
+        val r = dadosDeJsonTolerante(
+            """{"alunos":[{"nome":"$nome","whats":"91999999999","dia":5}]}""",
+        )!!
+        assertEquals(MAX_NOME - 1, r.dados.alunos[0].nome.length)
+        assertFalse(r.dados.alunos[0].nome.last().isHighSurrogate())
+    }
+
+    @Test
+    fun avisosAtravessamViradaDeAno() {
+        val d = Dados()
+        d.alunos.add(aluno(10, inicio = "2027-12"))
+        val avisos = avisosPara(d, LocalDateTime.of(2027, 12, 20, 0, 0))
+        assertTrue(
+            avisos.any {
+                it.mes == "2028-01" &&
+                    it.quando == LocalDateTime.of(2028, 1, 7, 6, 0)
+            },
+        )
+        // Lembrete perdido de dezembro lembra em janeiro.
+        val d2 = Dados()
+        d2.alunos.add(aluno(31, inicio = "2027-12"))
+        val perdidos = avisosPerdidos(d2, LocalDateTime.of(2028, 1, 1, 9, 0))
+        assertEquals(1, perdidos.size)
+        assertEquals("2027-12", perdidos[0].mes)
+        assertTrue(perdidos[0].texto.contains("venceu ontem, dia 31/12"))
+    }
+
+    @Test
     fun diaZeroViraDez() {
         assertEquals(10, diaSalvar("0"))
         assertEquals(10, diaSalvar(""))

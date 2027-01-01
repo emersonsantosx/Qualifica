@@ -128,7 +128,11 @@ fun avisosPara(dados: Dados, agora: LocalDateTime = LocalDateTime.now()): List<A
             }
         }
     }
-    return lista
+    // Cadastro duplicado identico (mesmo nome, WhatsApp, dia e curso)
+    // gera a mesma chave e o mesmo texto: um aviso por momento basta,
+    // sem gastar alarme nem mostrar duas vezes. O receiver valida
+    // pelo cadastro duplicado que estiver sem pagar.
+    return lista.distinctBy { it.chave }
 }
 
 // O Android aceita no maximo 500 alarmes por aplicativo
@@ -161,6 +165,7 @@ fun avisosPerdidos(
     jaAvisados: Set<String> = emptySet(),
 ): List<Aviso> {
     val lista = mutableListOf<Aviso>()
+    val chavesVistas = mutableSetOf<String>()
     dados.alunos.forEachIndexed { i, a ->
         for (m in -1..0) {
             val mes = YearMonth.from(agora).plusMonths(m.toLong())
@@ -179,7 +184,9 @@ fun avisosPerdidos(
             if (passado != null) {
                 val (desloc, k) = passado
                 val chave = chaveAviso(a, mes, k)
-                if (chave !in jaAvisados) {
+                // Cadastro duplicado identico lembra uma vez so,
+                // igual ao aviso agendado.
+                if (chave !in jaAvisados && chavesVistas.add(chave)) {
                     val quando = venc.plusDays(desloc).atTime(6, 0)
                     val (titulo, texto) =
                         tituloTextoAviso(a.nome, venc, agora.toLocalDate())
@@ -226,30 +233,42 @@ fun criarCanalAvisos(ctx: Context) {
 // em silencio e o aviso nao pode ser registrado como avisado, senao o
 // lembrete nunca mais aparece quando a permissao for concedida.
 fun notificacoesPermitidas(ctx: Context): Boolean {
-    criarCanalAvisos(ctx)
-    val nm = ctx.getSystemService(NotificationManager::class.java)
-        ?: return false
-    if (!nm.areNotificationsEnabled()) return false
-    val canal = nm.getNotificationChannel(CANAL_AVISOS)
-    if (canal != null &&
-        canal.importance == NotificationManager.IMPORTANCE_NONE
-    ) {
-        return false
+    // Falha do servico de notificacao nao derruba abertura, gravar
+    // nem receiver: sem confirmar a permissao, nao mostra nem
+    // registra como avisado.
+    return try {
+        criarCanalAvisos(ctx)
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+            ?: return false
+        if (!nm.areNotificationsEnabled()) return false
+        val canal = nm.getNotificationChannel(CANAL_AVISOS)
+        if (canal != null &&
+            canal.importance == NotificationManager.IMPORTANCE_NONE
+        ) {
+            return false
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ctx.checkSelfPermission(
+                "android.permission.POST_NOTIFICATIONS",
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return false
+        }
+        true
+    } catch (e: Exception) {
+        false
     }
-    if (Build.VERSION.SDK_INT >= 33 &&
-        ctx.checkSelfPermission("android.permission.POST_NOTIFICATIONS") !=
-        PackageManager.PERMISSION_GRANTED
-    ) {
-        return false
-    }
-    return true
 }
 
 private fun prefsAvisos(ctx: Context) =
     ctx.getSharedPreferences("avisos", Context.MODE_PRIVATE)
 
-fun jaAvisados(ctx: Context): Set<String> =
-    prefsAvisos(ctx).getStringSet("avisados", emptySet()) ?: emptySet()
+fun jaAvisados(ctx: Context): Set<String> = runCatching {
+    // Copia: o conjunto das preferencias nao pode ser alterado por
+    // quem le, e tipo torto nas preferencias nao derruba o aviso.
+    HashSet(prefsAvisos(ctx).getStringSet("avisados", emptySet())
+        ?: emptySet())
+}.getOrDefault(emptySet())
 
 fun registrarAvisado(ctx: Context, chave: String) {
     if (chave.isEmpty()) return
@@ -277,39 +296,60 @@ fun registrarAvisado(ctx: Context, chave: String) {
 // se o processo morrer no meio, a proxima abertura ou o boot reagenda
 // em vez de o aviso ficar com a lista velha.
 fun marcarReagendamentoPendente(ctx: Context) {
-    prefsAvisos(ctx).edit().putBoolean("reagendarPendente", true).commit()
+    // Chamado depois de gravar o arquivo e dentro do tratamento de
+    // falha do reagendamento: nao pode lancar e fazer parecer que
+    // nao salvou, nem derrubar o receiver.
+    runCatching {
+        prefsAvisos(ctx).edit()
+            .putBoolean("reagendarPendente", true).commit()
+    }
 }
 
-fun reagendamentoPendente(ctx: Context): Boolean =
+fun reagendamentoPendente(ctx: Context): Boolean = runCatching {
     prefsAvisos(ctx).getBoolean("reagendarPendente", false)
+}.getOrDefault(false)
 
 private fun limparReagendamentoPendente(ctx: Context) {
-    prefsAvisos(ctx).edit().putBoolean("reagendarPendente", false).apply()
+    runCatching {
+        prefsAvisos(ctx).edit()
+            .putBoolean("reagendarPendente", false).apply()
+    }
 }
 
 // Recusa de permissao guardada: nao pergunta de novo a cada abertura.
 fun permissaoRecusada(ctx: Context, qual: String): Boolean =
-    ctx.getSharedPreferences("permissoes", Context.MODE_PRIVATE)
-        .getBoolean("recusou-$qual", false)
+    runCatching {
+        ctx.getSharedPreferences("permissoes", Context.MODE_PRIVATE)
+            .getBoolean("recusou-$qual", false)
+    }.getOrDefault(false)
 
 fun marcarPermissaoRecusada(ctx: Context, qual: String) {
-    ctx.getSharedPreferences("permissoes", Context.MODE_PRIVATE)
-        .edit().putBoolean("recusou-$qual", true).commit()
+    runCatching {
+        ctx.getSharedPreferences("permissoes", Context.MODE_PRIVATE)
+            .edit().putBoolean("recusou-$qual", true).commit()
+    }
 }
 
 fun permissaoJaPedida(ctx: Context, qual: String): Boolean =
-    ctx.getSharedPreferences("permissoes", Context.MODE_PRIVATE)
-        .getBoolean("pediu-$qual", false)
+    runCatching {
+        ctx.getSharedPreferences("permissoes", Context.MODE_PRIVATE)
+            .getBoolean("pediu-$qual", false)
+    }.getOrDefault(false)
 
 fun marcarPermissaoPedida(ctx: Context, qual: String) {
-    ctx.getSharedPreferences("permissoes", Context.MODE_PRIVATE)
-        .edit().putBoolean("pediu-$qual", true).commit()
+    runCatching {
+        ctx.getSharedPreferences("permissoes", Context.MODE_PRIVATE)
+            .edit().putBoolean("pediu-$qual", true).commit()
+    }
 }
 
 fun podeAlarmeExato(ctx: Context): Boolean {
     if (Build.VERSION.SDK_INT < 31) return true
-    val am = ctx.getSystemService(AlarmManager::class.java) ?: return false
-    return am.canScheduleExactAlarms()
+    return runCatching {
+        val am = ctx.getSystemService(AlarmManager::class.java)
+            ?: return@runCatching false
+        am.canScheduleExactAlarms()
+    }.getOrDefault(false)
 }
 
 private fun intentAviso(ctx: Context, aviso: Aviso): PendingIntent {
@@ -343,6 +383,39 @@ private fun intentRenovacao(ctx: Context): PendingIntent {
     )
 }
 
+// Agenda so a renovacao silenciosa. Usada tambem quando os dados
+// nao puderam ser lidos (arquivo corrompido, migracao ainda nao
+// feita): sem ela, uma leitura que falhou no dia da renovacao
+// encerrava a cadeia e o horizonte nunca mais rolava sem abrir o
+// aplicativo. Com dados legiveis e nenhum aluno, o reagendamento
+// completo cancela a renovacao pela lista de ids.
+private fun agendarRenovacao(ctx: Context) {
+    runCatching {
+        val am = ctx.getSystemService(AlarmManager::class.java)
+            ?: return
+        val millis = quandoRenovacao()
+            .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val pi = intentRenovacao(ctx)
+        try {
+            if (podeAlarmeExato(ctx)) {
+                am.setExactAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    millis,
+                    pi,
+                )
+            } else {
+                am.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    millis,
+                    pi,
+                )
+            }
+        } catch (e: SecurityException) {
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, pi)
+        }
+    }
+}
+
 // Mostra e diz se mostrou de verdade: quem chama so registra como
 // avisado quando retorna true.
 fun mostrarAviso(ctx: Context, aviso: Aviso): Boolean {
@@ -371,7 +444,9 @@ fun mostrarAviso(ctx: Context, aviso: Aviso): Boolean {
     return try {
         nm.notify(aviso.id, notif)
         true
-    } catch (e: SecurityException) {
+    } catch (e: Exception) {
+        // Recusa do sistema nao derruba receiver nem reagendamento
+        // e nao registra como avisado.
         false
     }
 }
@@ -463,7 +538,7 @@ fun agendarAvisos(ctx: Context, dados: Dados) {
         // Renovacao primeiro: mesmo se o teto barrar avisos, o
         // horizonte continua rolando sem abrir o aplicativo.
         if (dados.alunos.isNotEmpty()) {
-            agendarUm(quandoRenovacao(), intentRenovacao(ctx))
+            agendarRenovacao(ctx)
         }
         for (aviso in novos) {
             if (!agendarUm(aviso.quando, intentAviso(ctx, aviso))) break
@@ -485,71 +560,96 @@ fun agendarAvisos(ctx: Context, dados: Dados) {
 
 class AvisoReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
-        // So as acoes proprias (e a intent sem acao agendada por
-        // versoes anteriores): qualquer outra nao mostra nada.
-        when (intent.action) {
-            ACAO_RENOVAR -> {
-                carregarDados(ctx)?.let { agendarAvisos(ctx, it) }
-                return
-            }
-            ACAO_AVISO, null -> Unit
-            else -> return
-        }
-        val chave = intent.getStringExtra("chave").orEmpty()
-        val dados = carregarDados(ctx)
-        // Valida o estado atual antes de mostrar: chave ja avisada,
-        // aluno excluido ou editado, mes ja pago ou ainda nao comecado
-        // nao gera notificacao. Sem dados legiveis tambem nao mostra,
-        // porque nao da para confirmar que o aviso continua valendo.
-        if (dados != null && chave.isNotEmpty() &&
-            chave !in jaAvisados(ctx)
-        ) {
-            val partes = chave.split("|")
-            // Mes e momento sao as duas ultimas partes da chave, no
-            // formato atual e no anterior a dia e curso.
-            val mesTexto = intent.getStringExtra("mes")
-                ?: partes.getOrNull(partes.size - 2).orEmpty()
-            val momento = intent.getIntExtra(
-                "momento",
-                partes.lastOrNull()?.toIntOrNull() ?: -1,
-            )
-            val mes = runCatching { YearMonth.parse(mesTexto) }.getOrNull()
-            val aluno = if (mes != null && momento in 0..2) {
-                dados.alunos.firstOrNull {
-                    chaveAviso(it, mes, momento) == chave
+        // Leitura, validacao, mostrar, registrar e reagendar sob a
+        // trava unica: importar ou gravar em outra thread no meio
+        // nao mostra aviso de aluno que saiu, nao duplica o lembrete
+        // e nao reagenda por cima da lista nova com dados velhos.
+        synchronized(travaDados) {
+            // So as acoes proprias (e a intent sem acao agendada por
+            // versoes anteriores): qualquer outra nao mostra nada.
+            when (intent.action) {
+                ACAO_RENOVAR -> {
+                    val dados = carregarDados(ctx)
+                    if (dados != null) {
+                        agendarAvisos(ctx, dados)
+                    } else {
+                        // Sem dados legiveis a cadeia de renovacao
+                        // nao encerra: tenta de novo em 30 dias.
+                        agendarRenovacao(ctx)
+                    }
+                    return
                 }
-            } else {
-                null
+                ACAO_AVISO, null -> Unit
+                else -> return
             }
-            if (mes != null && aluno != null &&
-                !pagoNoMes(aluno, chaveMes(mes)) &&
-                (mesInicio(aluno)?.let { mes >= it } ?: true)
+            val chave = intent.getStringExtra("chave").orEmpty()
+            val dados = carregarDados(ctx)
+            // Valida o estado atual antes de mostrar: chave ja
+            // avisada, aluno excluido ou editado, mes ja pago ou
+            // ainda nao comecado nao gera notificacao. Sem dados
+            // legiveis tambem nao mostra, porque nao da para
+            // confirmar que o aviso continua valendo.
+            if (dados != null && chave.isNotEmpty() &&
+                chave !in jaAvisados(ctx)
             ) {
-                // Texto refeito pelo dia do disparo, nao o texto
-                // gravado no agendamento.
-                val (titulo, texto) = tituloTextoAviso(
-                    aluno.nome,
-                    dataVencimento(aluno, mes),
-                    LocalDate.now(),
+                val partes = chave.split("|")
+                // Mes e momento sao as duas ultimas partes da chave,
+                // no formato atual e no anterior a dia e curso.
+                val mesTexto = intent.getStringExtra("mes")
+                    ?: partes.getOrNull(partes.size - 2).orEmpty()
+                val momento = intent.getIntExtra(
+                    "momento",
+                    partes.lastOrNull()?.toIntOrNull() ?: -1,
                 )
-                val aviso = Aviso(
-                    intent.getIntExtra("id", 1000),
-                    titulo,
-                    texto,
-                    LocalDateTime.now(),
-                    chave,
-                    aluno.nome,
-                    mesTexto,
-                    momento,
-                )
-                if (mostrarAviso(ctx, aviso)) {
-                    registrarAvisado(ctx, chave)
+                val mes = runCatching {
+                    YearMonth.parse(mesTexto)
+                }.getOrNull()
+                // Cadastro duplicado identico divide a chave: vale
+                // o duplicado que estiver sem pagar e ja comecado,
+                // nao o primeiro da lista se ele ja pagou.
+                val aluno = if (mes != null && momento in 0..2) {
+                    dados.alunos.firstOrNull {
+                        chaveAviso(it, mes, momento) == chave &&
+                            !pagoNoMes(it, chaveMes(mes)) &&
+                            (mesInicio(it)?.let { inicio ->
+                                mes >= inicio
+                            } ?: true)
+                    }
+                } else {
+                    null
+                }
+                if (mes != null && aluno != null) {
+                    // Texto refeito pelo dia do disparo, nao o texto
+                    // gravado no agendamento.
+                    val (titulo, texto) = tituloTextoAviso(
+                        aluno.nome,
+                        dataVencimento(aluno, mes),
+                        LocalDate.now(),
+                    )
+                    val aviso = Aviso(
+                        intent.getIntExtra("id", 1000),
+                        titulo,
+                        texto,
+                        LocalDateTime.now(),
+                        chave,
+                        aluno.nome,
+                        mesTexto,
+                        momento,
+                    )
+                    if (mostrarAviso(ctx, aviso)) {
+                        registrarAvisado(ctx, chave)
+                    }
                 }
             }
+            // Renova o horizonte de 4 meses a cada disparo, sem
+            // depender de alguem abrir o aplicativo. Sem dados
+            // legiveis, pelo menos a renovacao continua viva.
+            if (dados != null) {
+                agendarAvisos(ctx, dados)
+            } else {
+                agendarRenovacao(ctx)
+            }
         }
-        // Renova o horizonte de 4 meses a cada disparo, sem depender de
-        // alguem abrir o aplicativo.
-        dados?.let { agendarAvisos(ctx, it) }
     }
 }
 
@@ -563,8 +663,16 @@ class BootReceiver : BroadcastReceiver() {
             Intent.ACTION_TIMEZONE_CHANGED,
         )
         if (intent.action !in acoes) return
-        val dados = carregarDados(ctx) ?: return
-        agendarAvisos(ctx, dados)
+        // Ler e reagendar sob a trava: importar em outra thread no
+        // meio nao deixa a lista velha por cima da nova.
+        synchronized(travaDados) {
+            val dados = carregarDados(ctx)
+            if (dados != null) {
+                agendarAvisos(ctx, dados)
+            } else {
+                agendarRenovacao(ctx)
+            }
+        }
     }
 }
 
@@ -578,7 +686,13 @@ class AlarmeExatoReceiver : BroadcastReceiver() {
         ) {
             return
         }
-        val dados = carregarDados(ctx) ?: return
-        agendarAvisos(ctx, dados)
+        synchronized(travaDados) {
+            val dados = carregarDados(ctx)
+            if (dados != null) {
+                agendarAvisos(ctx, dados)
+            } else {
+                agendarRenovacao(ctx)
+            }
+        }
     }
 }

@@ -99,8 +99,11 @@ fun naoComecou(a: Aluno, hoje: LocalDate = LocalDate.now()): Boolean {
 }
 
 fun parseValor(v: String): Double {
-    val texto = v.trim().replace(" ", "")
-        .removePrefix("R$").removePrefix("r$")
+    // Espaco comum, tab e espaco inquebravel de texto colado nao
+    // podem zerar um valor legivel como "R$ 1.500,00".
+    val texto = v.filterNot {
+        it.isWhitespace() || it == '\u00A0' || it == '\u202F'
+    }.removePrefix("R$").removePrefix("r$")
     // "1.500,00" usa ponto de milhar; "150.50" usa ponto decimal.
     // Sem virgula, ponto seguido de 3 digitos continua milhar, como antes.
     val normalizado = when {
@@ -185,14 +188,16 @@ fun mensagemCobranca(dados: Dados, a: Aluno, hoje: LocalDate = LocalDate.now()):
         dif == 0L -> dados.msgHoje
         else -> dados.msgDepois
     }
-    return modelo
-        .replace("{nome}", a.resp.trim().ifEmpty { a.nome.trim() })
-        .replace(
-            "{valor}",
-            String.format(PT_BR, "%,.2f", valorDoAluno(dados, a)),
-        )
-        .replace("{vencimento}", venc)
-        .replace("{dias}", kotlin.math.abs(dif).toString())
+    // Substituicao em uma passagem so: texto vindo do cadastro que
+    // contenha "{valor}" ou "{dias}" nao e substituido de novo.
+    val substituicoes = mapOf(
+        "nome" to a.resp.trim().ifEmpty { a.nome.trim() },
+        "valor" to String.format(PT_BR, "%,.2f", valorDoAluno(dados, a)),
+        "vencimento" to venc,
+        "dias" to kotlin.math.abs(dif).toString(),
+    )
+    return Regex("""\{(nome|valor|vencimento|dias)\}""")
+        .replace(modelo) { substituicoes.getValue(it.groupValues[1]) }
         .replace("em 1 dias", "em 1 dia")
         .replace("há 1 dias", "há 1 dia")
 }
@@ -202,7 +207,16 @@ fun mensagemCobranca(dados: Dados, a: Aluno, hoje: LocalDate = LocalDate.now()):
 // digito excedente invalida em vez de truncar para um numero errado de
 // outra pessoa. DDD 55 com 11 digitos continua sendo DDD, nao pais.
 fun digitosWhats(whats: String): String? {
-    var dig = whats.filter { it.isDigit() }
+    // Digito de outro alfabeto (colado de outro aplicativo) vira o
+    // digito comum equivalente: o wa.me so aceita 0 a 9.
+    val digitos = StringBuilder()
+    for (c in whats) {
+        if (c.isDigit()) {
+            val n = Character.getNumericValue(c)
+            if (n in 0..9) digitos.append(n)
+        }
+    }
+    var dig = digitos.toString()
     // 0055 e o mesmo codigo do pais discado com zeros na frente.
     if (dig.startsWith("0055")) dig = dig.drop(4)
     if (dig.length in 12..13 && dig.startsWith("55")) dig = dig.drop(2)
@@ -230,7 +244,10 @@ fun dadosParaJson(d: Dados): String {
     val o = JSONObject()
     d.nomeUsuario?.let { o.put("nomeUsuario", it) }
     val valores = JSONObject()
-    for ((k, v) in d.valores) valores.put(k, v)
+    // JSONObject recusa NaN e infinito lancando excecao: valor assim
+    // vira zero, que a leitura ja trata caindo para o outro curso ou
+    // para o padrao, em vez de derrubar gravar e exportar.
+    for ((k, v) in d.valores) valores.put(k, if (v.isFinite()) v else 0.0)
     o.put("valores", valores)
     o.put(
         "msgs",
@@ -275,8 +292,17 @@ fun jsonGravavel(json: String): Boolean = dadosDeJson(json) != null
 // a migracao que o proprio index.html fazia ao abrir.
 fun dadosDeJson(texto: String): Dados? {
     val o = try {
-        JSONObject(limparJson(texto))
+        val tokener = org.json.JSONTokener(limparJson(texto))
+        val objeto = JSONObject(tokener)
+        // Lixo depois do objeto nao e backup nosso: sem conferir o
+        // fim, arquivo colado ou truncado importava pela metade.
+        if (tokener.nextClean() != '\u0000') return null
+        objeto
     } catch (e: Exception) {
+        return null
+    } catch (e: StackOverflowError) {
+        // JSON aninhado demais e arquivo corrompido, nao motivo
+        // para derrubar a importacao.
         return null
     }
     if (!o.has("alunos") || o.isNull("alunos")) return null
@@ -410,6 +436,20 @@ fun dadosDeJson(texto: String): Dados? {
 
 data class ResultadoMigracao(val dados: Dados, val descartados: Int)
 
+// Apara sem partir um par substituto (emoji) no limite: metade de
+// emoji gravada no arquivo viraria caractere quebrado na leitura.
+private fun cortarSemQuebrarPar(texto: String, maximo: Int): String {
+    if (texto.length <= maximo) return texto
+    val cortado = texto.substring(0, maximo)
+    return if (cortado.isNotEmpty() &&
+        cortado.last().isHighSurrogate()
+    ) {
+        cortado.dropLast(1)
+    } else {
+        cortado
+    }
+}
+
 // Leitura tolerante so para a migracao do Cordova: um cadastro antigo
 // fora do padrao nao pode bloquear todos os outros. Importa o que der,
 // apara e corrige campo torto (dia fora da faixa, inicio ilegivel,
@@ -421,11 +461,14 @@ fun dadosDeJsonTolerante(texto: String): ResultadoMigracao? {
         JSONObject(limparJson(texto))
     } catch (e: Exception) {
         return null
+    } catch (e: StackOverflowError) {
+        return null
     }
     val arr = o.optJSONArray("alunos") ?: return null
     val d = Dados()
     d.nomeUsuario = (o.opt("nomeUsuario") as? String)
-        ?.trim()?.take(MAX_NOME)?.ifEmpty { null }
+        ?.trim()?.let { cortarSemQuebrarPar(it, MAX_NOME) }
+        ?.ifEmpty { null }
     val valorAntigo = (o.opt("valor") as? Number)?.toDouble()
         ?.takeIf { it.isFinite() && it > 0 && it <= MAX_VALOR }
     val valores = o.optJSONObject("valores")
@@ -438,7 +481,8 @@ fun dadosDeJsonTolerante(texto: String): ResultadoMigracao? {
         ?: valorLido(CURSO_BASICA) ?: valorAntigo ?: 200.0
     val msgs = o.optJSONObject("msgs")
     fun msgLida(chave: String, padrao: String): String =
-        (msgs?.opt(chave) as? String)?.take(MAX_MSG)
+        (msgs?.opt(chave) as? String)
+            ?.let { cortarSemQuebrarPar(it, MAX_MSG) }
             ?.ifBlank { padrao } ?: padrao
     d.msgAntes = msgLida("antes", MSG_ANTES_PADRAO)
     d.msgHoje = msgLida("hoje", MSG_HOJE_PADRAO)
@@ -448,8 +492,10 @@ fun dadosDeJsonTolerante(texto: String): ResultadoMigracao? {
     if (arr.length() > MAX_ALUNOS) descartados += arr.length() - MAX_ALUNOS
     for (i in 0 until minOf(arr.length(), MAX_ALUNOS)) {
         val aj = arr.optJSONObject(i)
-        val nome = (aj?.opt("nome") as? String)?.trim().orEmpty()
-            .take(MAX_NOME)
+        val nome = cortarSemQuebrarPar(
+            (aj?.opt("nome") as? String)?.trim().orEmpty(),
+            MAX_NOME,
+        )
         val whatsBruto = (aj?.opt("whats") as? String)?.trim().orEmpty()
         // Numero valido mas com formatacao longa demais guarda so os
         // digitos nacionais, sem cortar numero de ninguem.
@@ -483,11 +529,15 @@ fun dadosDeJsonTolerante(texto: String): ResultadoMigracao? {
         d.alunos.add(
             Aluno(
                 nome = nome,
-                resp = (aj.opt("resp") as? String)?.trim().orEmpty()
-                    .take(MAX_NOME),
+                resp = cortarSemQuebrarPar(
+                    (aj.opt("resp") as? String)?.trim().orEmpty(),
+                    MAX_NOME,
+                ),
                 whats = whats,
-                curso = (aj.opt("curso") as? String)?.trim()
-                    .orEmpty().take(MAX_CURSO).ifEmpty { CURSO_BASICA },
+                curso = cortarSemQuebrarPar(
+                    (aj.opt("curso") as? String)?.trim().orEmpty(),
+                    MAX_CURSO,
+                ).ifEmpty { CURSO_BASICA },
                 // Dia 0 ou ausente vira 10, como o formulario e o
                 // app antigo; o resto apara para 1..31.
                 dia = if (diaBruto == null || diaBruto == 0) {

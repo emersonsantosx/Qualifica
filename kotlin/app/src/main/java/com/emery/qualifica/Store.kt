@@ -30,13 +30,16 @@ fun arquivoDados(ctx: Context): File = File(ctx.filesDir, ARQUIVO)
 // Marcador de migracao concluida: depois que migrou (ou que ja havia
 // arquivo proprio), dado antigo nao ressuscita se o arquivo atual sumir
 // ou corromper. So migra na primeira vez de verdade.
-fun migracaoConcluida(ctx: Context): Boolean =
+fun migracaoConcluida(ctx: Context): Boolean = runCatching {
     ctx.getSharedPreferences("migracao", Context.MODE_PRIVATE)
         .getBoolean("concluida", false)
+}.getOrDefault(false)
 
 fun marcarMigracaoConcluida(ctx: Context) {
-    ctx.getSharedPreferences("migracao", Context.MODE_PRIVATE)
-        .edit().putBoolean("concluida", true).commit()
+    runCatching {
+        ctx.getSharedPreferences("migracao", Context.MODE_PRIVATE)
+            .edit().putBoolean("concluida", true).commit()
+    }
 }
 
 // Recuperacao da origem errada: aparelhos que rodaram a versao que so
@@ -47,18 +50,19 @@ fun marcarMigracaoConcluida(ctx: Context) {
 // A decisao de mesclar o recuperado com o atual e do MainActivity;
 // aqui so fica o marcador versionado.
 fun deveTentarRecuperacaoHttps(ctx: Context): Boolean =
-    migracaoConcluida(ctx) &&
-        !ctx.getSharedPreferences("migracao", Context.MODE_PRIVATE)
-            .getBoolean("recuperacaoHttps", false)
+    migracaoConcluida(ctx) && !recuperacaoHttpsFeita(ctx)
 
 fun marcarRecuperacaoHttpsFeita(ctx: Context) {
-    ctx.getSharedPreferences("migracao", Context.MODE_PRIVATE)
-        .edit().putBoolean("recuperacaoHttps", true).commit()
+    runCatching {
+        ctx.getSharedPreferences("migracao", Context.MODE_PRIVATE)
+            .edit().putBoolean("recuperacaoHttps", true).commit()
+    }
 }
 
-fun recuperacaoHttpsFeita(ctx: Context): Boolean =
+fun recuperacaoHttpsFeita(ctx: Context): Boolean = runCatching {
     ctx.getSharedPreferences("migracao", Context.MODE_PRIVATE)
         .getBoolean("recuperacaoHttps", false)
+}.getOrDefault(false)
 
 // Escreve em temporario no mesmo diretorio, sincroniza e renomeia por
 // cima: o destino nunca fica truncado no meio de uma falha. Se o
@@ -113,11 +117,36 @@ private fun copiarAtomico(origem: File, destino: File) {
     }
 }
 
+// Teto de leitura do arquivo proprio, bem acima do uso real (backup
+// importado tem 5 MiB e a migracao 10 milhoes de caracteres): arquivo
+// gigante plantado ou restaurado nao pode estourar a memoria nem
+// travar toda abertura.
+const val LIMITE_DADOS_BYTES = 16 * 1024 * 1024
+
 fun carregarDados(ctx: Context): Dados? = synchronized(travaDados) {
     val f = arquivoDados(ctx)
     if (!f.exists()) return@synchronized null
+    fun guardarCopiaCorrompida() {
+        // Arquivo ilegivel nao some em silencio: guarda copia antes
+        // de qualquer migracao ou gravacao nova passar por cima
+        // dele. Acima do teto nao copia: encher o aparelho com a
+        // copia de um arquivo que nao e cadastro de escola seria
+        // pior que o arquivo original.
+        if (f.length() > LIMITE_DADOS_BYTES) return
+        runCatching {
+            copiarAtomico(
+                f,
+                File(ctx.filesDir, "qualifica-dados.corrompido.json"),
+            )
+        }
+    }
+    // Leitura limitada, mas tolerante a byte quebrado: um caractere
+    // corrompido num nome nao pode custar todos os alunos, a
+    // leitura tolerante abaixo recupera o que der.
     val texto = try {
-        f.readText()
+        f.inputStream().use {
+            String(lerBytesLimitado(it, LIMITE_DADOS_BYTES), Charsets.UTF_8)
+        }
     } catch (e: Exception) {
         null
     }
@@ -129,23 +158,11 @@ fun carregarDados(ctx: Context): Dados? = synchronized(travaDados) {
         // todos os alunos: guarda a copia original e recupera o que
         // der pela leitura tolerante. A importacao de backup continua
         // estrita; isto e so a recuperacao do arquivo do aparelho.
-        runCatching {
-            copiarAtomico(
-                f,
-                File(ctx.filesDir, "qualifica-dados.corrompido.json"),
-            )
-        }
+        guardarCopiaCorrompida()
         dados = dadosDeJsonTolerante(texto)?.dados
     }
     if (dados == null) {
-        // Arquivo ilegivel nao some em silencio: guarda copia antes de
-        // qualquer migracao ou gravacao nova passar por cima dele.
-        runCatching {
-            copiarAtomico(
-                f,
-                File(ctx.filesDir, "qualifica-dados.corrompido.json"),
-            )
-        }
+        guardarCopiaCorrompida()
     }
     dados
 }
@@ -209,7 +226,7 @@ fun guardarCopiaAntesImportar(ctx: Context) {
 // e nao pode travar nem estourar a memoria na importacao.
 const val LIMITE_BACKUP_BYTES = 5 * 1024 * 1024
 
-fun lerBackupLimitado(entrada: InputStream, limite: Int = LIMITE_BACKUP_BYTES): String {
+private fun lerBytesLimitado(entrada: InputStream, limite: Int): ByteArray {
     val saida = java.io.ByteArrayOutputStream()
     val buffer = ByteArray(64 * 1024)
     while (true) {
@@ -220,7 +237,26 @@ fun lerBackupLimitado(entrada: InputStream, limite: Int = LIMITE_BACKUP_BYTES): 
         }
         saida.write(buffer, 0, lidos)
     }
-    return saida.toString(Charsets.UTF_8.name())
+    return saida.toByteArray()
+}
+
+fun lerBackupLimitado(entrada: InputStream, limite: Int = LIMITE_BACKUP_BYTES): String {
+    val bytes = lerBytesLimitado(entrada, limite)
+    // Backup nosso e UTF-8. Arquivo salvo em outra codificacao
+    // (editor antigo em ANSI, por exemplo) decodificado com
+    // substituicao importaria nomes e curso com caractere quebrado
+    // em silencio, trocando o curso e o valor dos alunos: recusa
+    // como arquivo nao reconhecido, sem alterar nada.
+    return try {
+        Charsets.UTF_8.newDecoder()
+            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .onUnmappableCharacter(
+                java.nio.charset.CodingErrorAction.REPORT,
+            )
+            .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+    } catch (e: java.nio.charset.CharacterCodingException) {
+        throw IllegalStateException("backup nao e texto UTF-8", e)
+    }
 }
 
 // Le o localStorage antigo nas duas origens possiveis do Cordova,
@@ -241,8 +277,9 @@ fun lerBackupLimitado(entrada: InputStream, limite: Int = LIMITE_BACKUP_BYTES): 
 //   podem ser usados, mas a migracao fica pendente para tentar a
 //   origem que falhou na proxima abertura, em vez de encerrar e
 //   perder alunos mais novos que estejam nela.
-// - "null" gravado e o mesmo vazio que o app antigo tratava criando
-//   o cadastro novo; nao segura a migracao pendente para sempre.
+// - "null" ou "undefined" gravado, com ou sem espacos, e o mesmo
+//   vazio que o app antigo tratava criando o cadastro novo; nao
+//   segura a migracao pendente para sempre.
 //
 // Erro de JavaScript nao e localStorage vazio: o script responde com
 // sentinela (__VAZIO__, __DADOS__ ou __ERRO__) dentro de try/catch.
@@ -304,7 +341,10 @@ fun migrarDoCordova(ctx: Context, aoMigrar: (Dados?, Boolean, Int) -> Unit) {
                     view?.evaluateJavascript(
                         "(function(){try{" +
                             "var v=localStorage.getItem('qualifica');" +
-                            "if(v===null||v===''||v==='null')return '__VAZIO__';" +
+                            "if(v===null)return '__VAZIO__';" +
+                            "var t=v.trim();" +
+                            "if(t===''||t==='null'||t==='undefined')" +
+                            "return '__VAZIO__';" +
                             // Dado antigo gigante nao e cadastro de
                             // escola e nao pode estourar a memoria da
                             // abertura: vira falha e fica pendente.
