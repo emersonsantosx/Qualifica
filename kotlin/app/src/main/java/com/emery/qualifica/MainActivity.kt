@@ -38,6 +38,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollState
@@ -120,10 +121,15 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -217,6 +223,7 @@ fun Modifier.pressionavel(
             enabled = habilitado,
             role = Role.Button,
         ) { aoClicar() }
+        .focusable(habilitado)
 }
 
 // Subida com fade do antigo (@keyframes subir): 16 dp, cubic-bezier
@@ -1306,14 +1313,15 @@ fun BotaoQualifica(
     )
     Box(
         modifier
-            .semantics {
+            .heightIn(min = 48.dp)
+            .semantics(mergeDescendants = true) {
                 role = Role.Button
-                contentDescription = texto
                 onClick {
                     aoClicar()
                     true
                 }
             }
+            .focusable()
             .scale(escala)
             .clip(RoundedCornerShape(13.dp))
             .background(fundo)
@@ -1367,6 +1375,7 @@ fun Abertura() {
     )
     BoxWithConstraints(
         Modifier.fillMaxSize().background(Color.White).consumirToque()
+            .clearAndSetSemantics { }
             .statusBarsPadding().navigationBarsPadding(),
         contentAlignment = Alignment.Center,
     ) {
@@ -1414,7 +1423,7 @@ fun TopoApp(nomeUsuario: String?, aoMenu: () -> Unit, aoEditarNome: () -> Unit) 
     Column(
         Modifier
             .fillMaxWidth()
-            .padding(start = 22.dp, end = 22.dp, top = 14.dp, bottom = 10.dp),
+            .padding(start = 22.dp, end = 22.dp, top = 10.dp, bottom = 6.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Image(
@@ -1438,7 +1447,7 @@ fun TopoApp(nomeUsuario: String?, aoMenu: () -> Unit, aoEditarNome: () -> Unit) 
             Spacer(Modifier.weight(1f))
             Box(
                 Modifier
-                    .semantics {
+                    .semantics(mergeDescendants = true) {
                         role = Role.Button
                         contentDescription = "Menu"
                     }
@@ -1465,8 +1474,16 @@ fun TopoApp(nomeUsuario: String?, aoMenu: () -> Unit, aoEditarNome: () -> Unit) 
         Box(
             Modifier
                 .padding(top = 2.dp)
-                .heightIn(min = 40.dp)
+                .heightIn(min = 48.dp)
                 .fillMaxWidth()
+                .semantics(mergeDescendants = true) {
+                    role = Role.Button
+                    contentDescription = if (nomeUsuario.isNullOrEmpty()) {
+                        "Definir seu nome"
+                    } else {
+                        "Olá, $nomeUsuario. Toque para editar seu nome"
+                    }
+                }
                 .pressionavel { aoEditarNome() },
             contentAlignment = Alignment.CenterStart,
         ) {
@@ -1476,6 +1493,7 @@ fun TopoApp(nomeUsuario: String?, aoMenu: () -> Unit, aoEditarNome: () -> Unit) 
                     14,
                     FontWeight.SemiBold,
                     CinzaTexto,
+                    Modifier.clearAndSetSemantics { },
                     maxLinhas = 1,
                 )
             }
@@ -1499,7 +1517,7 @@ fun BotaoNovo(modifier: Modifier, aoClicar: () -> Unit) {
     )
     Box(
         modifier
-            .semantics {
+            .semantics(mergeDescendants = true) {
                 role = Role.Button
                 contentDescription = "Novo aluno"
                 onClick {
@@ -1507,6 +1525,7 @@ fun BotaoNovo(modifier: Modifier, aoClicar: () -> Unit) {
                     true
                 }
             }
+            .focusable()
             .imePadding()
             .navigationBarsPadding()
             .padding(end = 20.dp, bottom = 24.dp)
@@ -1535,7 +1554,10 @@ fun BotaoNovo(modifier: Modifier, aoClicar: () -> Unit) {
             },
         contentAlignment = Alignment.Center,
     ) {
-        TextoQualifica("+", 30, FontWeight.Normal, Color.White)
+        TextoQualifica(
+            "+", 30, FontWeight.Normal, Color.White,
+            Modifier.clearAndSetSemantics { },
+        )
     }
 }
 
@@ -1550,12 +1572,18 @@ fun Campo(
     foco: FocusRequester? = null,
 ) {
     val focoLocal = LocalFocusManager.current
-    TextoQualifica(rotulo, 13, FontWeight.Bold, Color(0xFF334155))
+    // Rotulo associado ao campo: TalkBack le rotulo e valor juntos,
+    // sem parada separada no texto do rotulo.
+    TextoQualifica(
+        rotulo, 13, FontWeight.Bold, Color(0xFF334155),
+        Modifier.clearAndSetSemantics { },
+    )
     OutlinedTextField(
         value = valor,
         onValueChange = aoMudar,
         modifier = Modifier
             .fillMaxWidth()
+            .semantics { contentDescription = rotulo }
             .padding(top = 6.dp, bottom = 15.dp)
             .then(if (foco != null) Modifier.focusRequester(foco) else Modifier),
         placeholder = {
@@ -1663,6 +1691,18 @@ fun TelaInicio(
                 Modifier
                     .subirAoEntrar()
                     .fillMaxWidth()
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Button
+                        contentDescription =
+                            "Recebido em " +
+                                nomeMes(YearMonth.from(hoje)) + ": " +
+                                fmtValor(resumo.recebido) + ". " +
+                                "${resumo.pagos} de ${resumo.ativos} " +
+                                "mensalidades recebidas. Esperado " +
+                                fmtValor(resumo.esperado) + ", pendente " +
+                                fmtValor(resumo.pendente) +
+                                ". Toque para ver quem já pagou"
+                    }
                     .pressionavel { aoHistorico() }
                     .clip(RoundedCornerShape(24.dp))
                     .background(
@@ -1678,7 +1718,7 @@ fun TelaInicio(
                         .size(150.dp)
                         .border(26.dp, VerdeAzulado.copy(alpha = 0.35f), CircleShape),
                 )
-                Column {
+                Column(Modifier.clearAndSetSemantics { }) {
                     TextoQualifica(
                         "RECEBIDO EM " + nomeMes(YearMonth.from(hoje)).uppercase(),
                         12,
@@ -1776,7 +1816,8 @@ fun TelaInicio(
                 OutlinedTextField(
                     value = busca,
                     onValueChange = aoBuscar,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth()
+                        .semantics { contentDescription = "Buscar aluno" },
                     placeholder = { TextoQualifica("Buscar aluno", 16, cor = Color(0xFF94A3B8)) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(
@@ -1852,13 +1893,22 @@ fun Stat(numero: Int, rotulo: String, cor: Color, modifier: Modifier, atrasoMs: 
     Column(
         modifier
             .subirAoEntrar(atrasoMs)
+            .semantics(mergeDescendants = true) {
+                contentDescription = "$rotulo: $numero"
+            }
             .clip(RoundedCornerShape(18.dp))
             .background(Color.White)
             .border(1.dp, Borda, RoundedCornerShape(18.dp))
             .padding(horizontal = 12.dp, vertical = 14.dp),
     ) {
-        TextoQualifica(numero.toString(), 22, FontWeight.ExtraBold, cor)
-        TextoQualifica(rotulo, 11, FontWeight.SemiBold, CinzaTexto)
+        TextoQualifica(
+            numero.toString(), 22, FontWeight.ExtraBold, cor,
+            Modifier.clearAndSetSemantics { },
+        )
+        TextoQualifica(
+            rotulo, 11, FontWeight.SemiBold, CinzaTexto,
+            Modifier.clearAndSetSemantics { },
+        )
     }
 }
 
@@ -1878,6 +1928,10 @@ fun Chip(texto: String, ativo: Boolean, aoClicar: () -> Unit) {
     Box(
         Modifier
             .heightIn(min = 48.dp)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                selected = ativo
+            }
             .pressionavel { aoClicar() },
         contentAlignment = Alignment.Center,
     ) {
@@ -1935,7 +1989,10 @@ fun CartaoAluno(
                     .background(Color(0xFFEFF6FF)),
                 contentAlignment = Alignment.Center,
             ) {
-                TextoQualifica(iniciais(aluno.nome), 15, FontWeight.ExtraBold, Azul)
+                TextoQualifica(
+                    iniciais(aluno.nome), 15, FontWeight.ExtraBold, Azul,
+                    Modifier.clearAndSetSemantics { },
+                )
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
@@ -2023,6 +2080,8 @@ fun Selo(status: Status) {
 fun BotaoWhats(modifier: Modifier, aoClicar: () -> Unit) {
     Box(
         modifier
+            .heightIn(min = 48.dp)
+            .semantics(mergeDescendants = true) { role = Role.Button }
             .pressionavel { aoClicar() }
             .clip(RoundedCornerShape(13.dp))
             .background(VerdeWhats)
@@ -2126,6 +2185,10 @@ fun TelaForm(
             Box(
                 Modifier
                     .fillMaxWidth()
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Button
+                        contentDescription = "Curso: $curso"
+                    }
                     .pressionavel { cursoAberto = true }
                     .clip(RoundedCornerShape(15.dp))
                     .background(Color.White)
@@ -2184,11 +2247,18 @@ fun TelaForm(
             val alturaItemPx = with(densidadeMes) { 48.dp.roundToPx() }
             ScrollState(initial = (indice - 1).coerceAtLeast(0) * alturaItemPx)
         }
+        val mesInicio = runCatching { YearMonth.parse(inicio) }.getOrNull()
         Box(Modifier.padding(top = 6.dp, bottom = 4.dp)) {
-            val mesInicio = runCatching { YearMonth.parse(inicio) }.getOrNull()
             Box(
                 Modifier
                     .fillMaxWidth()
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Button
+                        contentDescription = "Primeiro vencimento: " +
+                            (mesInicio?.let {
+                                nomeMes(it) + " de " + it.year
+                            } ?: inicio)
+                    }
                     .pressionavel { inicioAberto = true }
                     .clip(RoundedCornerShape(15.dp))
                     .background(Color.White)
@@ -2333,7 +2403,7 @@ fun TelaHistorico(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            BotaoSeta("‹", true) { desloc -= 1 }
+            BotaoSeta("‹", true, "Mês anterior") { desloc -= 1 }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 TextoQualifica(
                     nomeMes(mes).replaceFirstChar { it.uppercase() } + " de " + mes.year,
@@ -2348,7 +2418,7 @@ fun TelaHistorico(
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }
-            BotaoSeta("›", desloc < 0) {
+            BotaoSeta("›", desloc < 0, "Próximo mês") {
                 desloc = minOf(0, desloc + 1)
             }
         }
@@ -2384,7 +2454,10 @@ fun TelaHistorico(
                             .background(Color(0xFFEFF6FF)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        TextoQualifica(iniciais(a.nome), 15, FontWeight.ExtraBold, Azul)
+                        TextoQualifica(
+                            iniciais(a.nome), 15, FontWeight.ExtraBold, Azul,
+                            Modifier.clearAndSetSemantics { },
+                        )
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
@@ -2416,17 +2489,29 @@ fun TelaHistorico(
 }
 
 @Composable
-fun BotaoSeta(texto: String, ativa: Boolean, aoClicar: () -> Unit) {
+fun BotaoSeta(
+    texto: String,
+    ativa: Boolean,
+    descricao: String,
+    aoClicar: () -> Unit,
+) {
     Box(
         Modifier
             .size(52.dp)
             .alpha(if (ativa) 1f else 0.35f)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                contentDescription = descricao
+            }
             .pressionavel(habilitado = ativa) { aoClicar() }
             .clip(RoundedCornerShape(14.dp))
             .background(Color(0xFFF1F5F9)),
         contentAlignment = Alignment.Center,
     ) {
-        TextoQualifica(texto, 24, FontWeight.Bold)
+        TextoQualifica(
+            texto, 24, FontWeight.Bold,
+            Modifier.clearAndSetSemantics { },
+        )
     }
 }
 
@@ -2551,6 +2636,13 @@ fun Gaveta(
     aoExportar: () -> Unit,
     aoImportar: () -> Unit,
 ) {
+    val focoPrimeiroItem = remember { FocusRequester() }
+    LaunchedEffect(aberta) {
+        if (aberta) {
+            delay(350)
+            runCatching { focoPrimeiroItem.requestFocus() }
+        }
+    }
     AnimatedVisibility(
         visible = aberta,
         enter = fadeIn(tween(250)),
@@ -2587,6 +2679,7 @@ fun Gaveta(
                     )
                     .background(Color.White)
                     .consumirToque()
+                    .semantics { paneTitle = "Menu" }
                     .verticalScroll(rememberScrollState())
                     .statusBarsPadding()
                     .navigationBarsPadding()
@@ -2614,7 +2707,7 @@ fun Gaveta(
                         TextoQualifica("Qualifica", 20, FontWeight.ExtraBold)
                     }
                 }
-                ItemMenu("R$", "Mensalidade e mensagem", "Valores por curso e texto de cobrança", aberta, aoConfig)
+                ItemMenu("R$", "Mensalidade e mensagem", "Valores por curso e texto de cobrança", aberta, aoConfig, focoPrimeiroItem)
                 ItemMenu("↓", "Exportar backup", "Salvar os alunos em um arquivo", aberta, aoExportar)
                 ItemMenu("↑", "Importar backup", "Recuperar alunos de um arquivo", aberta, aoImportar)
                 TextoQualifica(
@@ -2636,11 +2729,14 @@ fun ItemMenu(
     detalhe: String,
     ativa: Boolean,
     aoClicar: () -> Unit,
+    foco: FocusRequester? = null,
 ) {
     Row(
         Modifier
             .fillMaxWidth()
             .padding(bottom = 10.dp)
+            .semantics(mergeDescendants = true) { role = Role.Button }
+            .then(if (foco != null) Modifier.focusRequester(foco) else Modifier)
             .pressionavel(habilitado = ativa) { aoClicar() }
             .clip(RoundedCornerShape(16.dp))
             .background(Fundo)
@@ -2653,7 +2749,10 @@ fun ItemMenu(
                 .background(Color(0xFFEFF6FF)),
             contentAlignment = Alignment.Center,
         ) {
-            TextoQualifica(icone, 19, FontWeight.ExtraBold, Azul)
+            TextoQualifica(
+                icone, 19, FontWeight.ExtraBold, Azul,
+                Modifier.clearAndSetSemantics { },
+            )
         }
         Spacer(Modifier.width(14.dp))
         Column {
@@ -2677,6 +2776,13 @@ fun CartaoAviso(
     aoDescartar: () -> Unit,
     aoCompartilhar: () -> Unit,
 ) {
+    val focoPrimario = remember { FocusRequester() }
+    LaunchedEffect(visivel) {
+        if (visivel) {
+            delay(350)
+            runCatching { focoPrimario.requestFocus() }
+        }
+    }
     // Fade do veu em 220 ms e cartao subindo 24 dp em 250 ms,
     // entrada e saida, como no antigo.
     val subida by animateFloatAsState(
@@ -2707,6 +2813,10 @@ fun CartaoAviso(
                 )
                 .clip(RoundedCornerShape(20.dp))
                 .background(Color.White)
+                .semantics {
+                    paneTitle = aviso.titulo
+                    liveRegion = LiveRegionMode.Polite
+                }
                 .consumirToque()
                 .padding(22.dp),
         ) {
@@ -2715,7 +2825,10 @@ fun CartaoAviso(
                     .background(Color(0xFFEFF6FF)),
                 contentAlignment = Alignment.Center,
             ) {
-                TextoQualifica("Q", 22, FontWeight.ExtraBold, Azul)
+                TextoQualifica(
+                    "Q", 22, FontWeight.ExtraBold, Azul,
+                    Modifier.clearAndSetSemantics { },
+                )
             }
             Spacer(Modifier.height(12.dp))
             TextoQualifica(aviso.titulo, 17, FontWeight.ExtraBold)
@@ -2733,7 +2846,8 @@ fun CartaoAviso(
                     BotaoQualifica(
                         "Compartilhar",
                         VerdeWhats,
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                            .focusRequester(focoPrimario),
                     ) { if (visivel) aoCompartilhar() }
                     BotaoQualifica(
                         "Fechar",
@@ -2745,7 +2859,8 @@ fun CartaoAviso(
                     BotaoQualifica(
                         aviso.acao,
                         Azul,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                            .focusRequester(focoPrimario),
                     ) {
                         if (visivel) {
                             aoFechar()
@@ -2762,7 +2877,8 @@ fun CartaoAviso(
                     BotaoQualifica(
                         "Entendi",
                         Azul,
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                            .focusRequester(focoPrimario),
                     ) { if (visivel) aoFechar() }
                 }
             }
@@ -2779,9 +2895,12 @@ fun CartaoEditarNome(
 ) {
     var nome by remember { mutableStateOf(nomeAtual) }
     val foco = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        delay(250)
-        foco.requestFocus()
+    val focoLocalNome = LocalFocusManager.current
+    LaunchedEffect(visivel) {
+        if (visivel) {
+            delay(250)
+            runCatching { foco.requestFocus() }
+        }
     }
     val subida by animateFloatAsState(
         if (visivel) 0f else 24f,
@@ -2806,6 +2925,10 @@ fun CartaoEditarNome(
                 .offset(y = subida.dp)
                 .clip(RoundedCornerShape(24.dp))
                 .background(Color.White)
+                .semantics {
+                    paneTitle = "Seu nome"
+                    liveRegion = LiveRegionMode.Polite
+                }
                 .consumirToque()
                 .padding(24.dp),
         ) {
@@ -2819,7 +2942,8 @@ fun CartaoEditarNome(
             OutlinedTextField(
                 value = nome,
                 onValueChange = { nome = it },
-                modifier = Modifier.fillMaxWidth().focusRequester(foco),
+                modifier = Modifier.fillMaxWidth().focusRequester(foco)
+                    .semantics { contentDescription = "Seu nome" },
                 placeholder = { TextoQualifica("Seu nome", 16, cor = Color(0xFF94A3B8)) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(
@@ -2849,10 +2973,14 @@ fun CartaoEditarNome(
                     "Cancelar", Color(0xFFF1F5F9), Marinho,
                     Modifier.weight(1f).fillMaxHeight(),
                 ) {
+                    focoLocalNome.clearFocus()
                     aoFechar()
                 }
                 BotaoQualifica("Salvar", Azul, modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    if (nome.trim().isNotEmpty()) aoSalvar(nome.trim())
+                    if (nome.trim().isNotEmpty()) {
+                        focoLocalNome.clearFocus()
+                        aoSalvar(nome.trim())
+                    }
                 }
             }
         }
@@ -2881,6 +3009,7 @@ fun PrimeiraVez(
         Modifier
             .fillMaxSize()
             .background(Color.White)
+            .semantics { paneTitle = "Como você se chama?" }
             .consumirToque()
             .statusBarsPadding()
             .navigationBarsPadding()
@@ -2914,7 +3043,8 @@ fun PrimeiraVez(
         OutlinedTextField(
             value = nome,
             onValueChange = { nome = it },
-            modifier = Modifier.widthIn(max = 340.dp).fillMaxWidth(),
+            modifier = Modifier.widthIn(max = 340.dp).fillMaxWidth()
+                .semantics { contentDescription = "Seu nome" },
             placeholder = { TextoQualifica("Seu nome", 18, cor = Color(0xFF94A3B8)) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(
@@ -3049,7 +3179,14 @@ fun BemVindo(
         label = "saidaBemVindo",
     )
     val densidade = LocalDensity.current
-    BoxWithConstraints(Modifier.fillMaxSize().consumirToque().alpha(alfaSaida)) {
+    BoxWithConstraints(
+        Modifier.fillMaxSize().consumirToque().alpha(alfaSaida)
+            .semantics(mergeDescendants = true) {
+                paneTitle = "Bem-vindo"
+                liveRegion = LiveRegionMode.Polite
+                contentDescription = "Bem-vindo, $nome"
+            },
+    ) {
         val larguraPx = with(densidade) { maxWidth.toPx() }
         val alturaPx = with(densidade) { maxHeight.toPx() }
         val (retangulo, raioPx) = retanguloExpansao(
