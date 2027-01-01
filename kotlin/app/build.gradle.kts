@@ -25,11 +25,9 @@ val decodificarLogos = tasks.register("decodificarLogos") {
         }
     }
 }
-tasks.configureEach {
-    if (name.contains("Resources")) {
-        dependsOn(decodificarLogos)
-    }
-}
+// builtBy declara a dependencia para toda tarefa que consome a pasta
+// gerada, inclusive mapDebugSourceSetPaths, sem dependsOn solto.
+val logosRes = files(logosGeradas).builtBy(decodificarLogos)
 
 android {
     namespace = "com.emery.qualifica"
@@ -62,7 +60,7 @@ android {
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
     sourceSets {
-        getByName("main") { res.srcDir(logosGeradas) }
+        getByName("main") { res.srcDir(logosRes) }
     }
     packaging {
         resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" }
