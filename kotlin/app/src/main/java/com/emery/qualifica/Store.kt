@@ -219,8 +219,13 @@ fun carregarDados(ctx: Context): Dados? = synchronized(travaDados) {
     dados
 }
 
-private val handlerAvisos =
+// Preguicoso: criar o Handler na inicializacao do arquivo derruba
+// qualquer funcao daqui em teste unitario, onde o Android e so um
+// esqueleto (ExceptionInInitializerError). Ele so nasce ao gravar,
+// no aparelho, e continua sendo o mesmo Handler da thread principal.
+private val handlerAvisos by lazy {
     android.os.Handler(android.os.Looper.getMainLooper())
+}
 private var reagendamentoPendente: Runnable? = null
 
 // Geracao do reagendamento agrupado, so mexida sob a trava: a
