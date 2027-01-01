@@ -1,0 +1,1908 @@
+package com.emery.qualifica
+
+import android.Manifest
+import android.content.ContentValues
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.googlefonts.GoogleFont
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import java.io.File
+import java.time.Instant
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
+
+// Identidade do Emerson: azul, azul-marinho, verde-azulado, branco e
+// cinza claro. Inter na interface; titulos no espirito Aptos com Inter de
+// apoio, igual ao Android atual, porque Aptos nao pode ser embutida.
+val Azul = Color(0xFF2563EB)
+val Marinho = Color(0xFF172554)
+val VerdeAzulado = Color(0xFF14B8A6)
+val Fundo = Color(0xFFF8FAFC)
+val CinzaTexto = Color(0xFF64748B)
+val Borda = Color(0xFFE8EEF6)
+val VerdeWhats = Color(0xFF25D366)
+
+private val FontProvider = GoogleFont.Provider(
+    providerAuthority = "com.google.android.gms.fonts",
+    providerPackage = "com.google.android.gms",
+    certificates = R.array.com_google_android_gms_fonts_certs,
+)
+private val InterFont = GoogleFont("Inter")
+val FonteInter = FontFamily(
+    Font(googleFont = InterFont, fontProvider = FontProvider, weight = FontWeight.Normal),
+    Font(googleFont = InterFont, fontProvider = FontProvider, weight = FontWeight.Medium),
+    Font(googleFont = InterFont, fontProvider = FontProvider, weight = FontWeight.SemiBold),
+    Font(googleFont = InterFont, fontProvider = FontProvider, weight = FontWeight.Bold),
+    Font(googleFont = InterFont, fontProvider = FontProvider, weight = FontWeight.ExtraBold),
+)
+
+enum class Tela { INICIO, FORM, HISTORICO, CONFIG }
+
+data class AvisoCartao(
+    val titulo: String,
+    val texto: String,
+    val compartilhar: Boolean = false,
+    val acao: String? = null,
+    val aoConfirmar: (() -> Unit)? = null,
+    val segundos: Int = 0,
+)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        criarCanalAvisos(this)
+        setContent {
+            MaterialTheme {
+                AppQualifica()
+            }
+        }
+    }
+}
+
+@Composable
+fun AppQualifica() {
+    val ctx = LocalContext.current
+    var dados by remember { mutableStateOf<Dados?>(null) }
+    var tela by remember { mutableStateOf(Tela.INICIO) }
+    var aviso by remember { mutableStateOf<AvisoCartao?>(null) }
+    var menuAberto by remember { mutableStateOf(false) }
+    var editandoNome by remember { mutableStateOf(false) }
+    var primeiraVez by remember { mutableStateOf(false) }
+    var bemVindo by remember { mutableStateOf<String?>(null) }
+    var abertura by remember { mutableStateOf(true) }
+    var editando by remember { mutableIntStateOf(-1) }
+    var ultimoBackup by remember { mutableStateOf<String?>(null) }
+    var ultimoBackupUri by remember { mutableStateOf<Uri?>(null) }
+    var versao by remember { mutableIntStateOf(0) }
+    val foco = LocalFocusManager.current
+
+    fun gravar() {
+        dados?.let { gravarDados(ctx, it) }
+        versao++
+    }
+
+    // Carga inicial: arquivo proprio, senao migracao do Cordova, senao novo.
+    LaunchedEffect(Unit) {
+        val salvo = carregarDados(ctx)
+        if (salvo != null) {
+            dados = salvo
+            agendarAvisos(ctx, salvo)
+        } else {
+            migrarDoCordova(ctx) { migrado ->
+                val d = migrado ?: Dados()
+                dados = d
+                gravarDados(ctx, d)
+            }
+        }
+    }
+    LaunchedEffect(dados) {
+        if (dados != null) {
+            delay(1400)
+            if (dados?.nomeUsuario.isNullOrEmpty()) primeiraVez = true
+            abertura = false
+        }
+    }
+    LaunchedEffect(aviso) {
+        val a = aviso ?: return@LaunchedEffect
+        if (a.segundos > 0) {
+            delay(a.segundos * 1000L)
+            if (aviso === a) aviso = null
+        }
+    }
+
+    // Permissao de notificacao pedida com explicacao no app, uma vez.
+    val pedirNotif = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { ok ->
+        if (ok) dados?.let { agendarAvisos(ctx, it) }
+    }
+    LaunchedEffect(dados) {
+        if (dados == null) return@LaunchedEffect
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(
+                ctx,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            aviso = AvisoCartao(
+                "Avisos de vencimento",
+                "Para avisar 3 dias antes, no dia e 1 dia depois do vencimento, " +
+                    "o aplicativo precisa da permissão de notificações.",
+                acao = "Permitir",
+                aoConfirmar = { pedirNotif.launch(Manifest.permission.POST_NOTIFICATIONS) },
+            )
+        }
+    }
+
+    val importar = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        try {
+            val texto = ctx.contentResolver.openInputStream(uri)
+                ?.bufferedReader()?.readText() ?: throw IllegalStateException()
+            val novo = dadosDeJson(texto) ?: throw IllegalStateException()
+            dados = novo
+            gravarDados(ctx, novo)
+            versao++
+            aviso = AvisoCartao(
+                "Backup importado",
+                "Os alunos e configurações do arquivo já estão no aplicativo.",
+            )
+        } catch (e: Exception) {
+            aviso = AvisoCartao(
+                "Arquivo não reconhecido",
+                "Esse arquivo não é um backup do Qualifica. Nada foi alterado.",
+            )
+        }
+    }
+
+    fun exportarBackup() {
+        val d = dados ?: return
+        val texto = dadosParaJson(d)
+        ultimoBackup = texto
+        try {
+            val uri = salvarNosDownloads(ctx, texto)
+            ultimoBackupUri = uri
+            aviso = AvisoCartao(
+                "Backup exportado",
+                "O arquivo qualifica-backup.json foi salvo nos Downloads do celular.",
+                compartilhar = true,
+                segundos = 3,
+            )
+        } catch (e: Exception) {
+            aviso = AvisoCartao(
+                "Não foi possível exportar",
+                "Tente de novo. Se continuar assim, avise o Emerson.",
+            )
+        }
+    }
+
+    fun compartilharBackup() {
+        aviso = null
+        val uri = ultimoBackupUri ?: return
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/json"
+            putExtra(Intent.EXTRA_SUBJECT, "Backup Qualifica")
+            putExtra(Intent.EXTRA_TEXT, "Backup dos alunos dos Cursos Qualifica")
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        ctx.startActivity(Intent.createChooser(intent, "Compartilhar backup"))
+    }
+
+    // Voltar do sistema igual ao Cordova: fecha aviso, cartao de nome e
+    // menu; volta das telas para o inicio; no inicio nao fecha o app.
+    BackHandler {
+        when {
+            aviso != null -> aviso = null
+            editandoNome -> editandoNome = false
+            menuAberto -> menuAberto = false
+            primeiraVez || bemVindo != null || abertura -> Unit
+            tela != Tela.INICIO -> tela = Tela.INICIO
+            else -> foco.clearFocus()
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(Fundo)) {
+        val d = dados
+        if (d != null) {
+            androidx.compose.runtime.key(versao) {
+                Column(Modifier.fillMaxSize()) {
+                    TopoApp(
+                        nomeUsuario = d.nomeUsuario,
+                        aoMenu = { menuAberto = true },
+                        aoEditarNome = { editandoNome = true },
+                    )
+                    AnimatedContent(
+                        targetState = tela,
+                        transitionSpec = {
+                            (fadeIn(tween(220)) + slideInVertically(tween(320)) { it / 24 })
+                                .togetherWith(fadeOut(tween(160)))
+                        },
+                        label = "tela",
+                    ) { t ->
+                        when (t) {
+                            Tela.INICIO -> TelaInicio(
+                                dados = d,
+                                aoHistorico = { tela = Tela.HISTORICO },
+                                aoCobrar = { a -> abrirWhats(ctx, d, a) },
+                                aoRecebi = { a ->
+                                    a.pagos[chaveMes(LocalDate.now())] =
+                                        Instant.now().toString()
+                                    gravar()
+                                },
+                                aoDesfazer = { a ->
+                                    a.pagos.remove(chaveMes(LocalDate.now()))
+                                    gravar()
+                                },
+                                aoEditar = { i ->
+                                    editando = i
+                                    tela = Tela.FORM
+                                },
+                            )
+                            Tela.FORM -> TelaForm(
+                                dados = d,
+                                editando = editando,
+                                aoVoltar = { tela = Tela.INICIO },
+                                aoSalvar = { aluno ->
+                                    if (editando >= 0) d.alunos[editando] = aluno
+                                    else d.alunos.add(aluno)
+                                    gravar()
+                                    tela = Tela.INICIO
+                                },
+                                aoExcluir = {
+                                    val nome = d.alunos[editando].nome
+                                    aviso = AvisoCartao(
+                                        "Excluir aluno?",
+                                        "O cadastro de $nome e o histórico de " +
+                                            "pagamentos serão apagados.",
+                                        acao = "Excluir",
+                                        aoConfirmar = {
+                                            d.alunos.removeAt(editando)
+                                            gravar()
+                                            tela = Tela.INICIO
+                                        },
+                                    )
+                                },
+                                aoAviso = { aviso = it },
+                            )
+                            Tela.HISTORICO -> TelaHistorico(
+                                dados = d,
+                                aoVoltar = { tela = Tela.INICIO },
+                            )
+                            Tela.CONFIG -> TelaConfig(
+                                dados = d,
+                                aoVoltar = { tela = Tela.INICIO },
+                                aoSalvar = { gravar() },
+                                aoAviso = { aviso = it },
+                            )
+                        }
+                    }
+                }
+            }
+            if (tela == Tela.INICIO) {
+                BotaoNovo(Modifier.align(Alignment.BottomEnd)) {
+                    editando = -1
+                    tela = Tela.FORM
+                }
+            }
+            Gaveta(
+                aberta = menuAberto,
+                aoFechar = { menuAberto = false },
+                aoConfig = {
+                    menuAberto = false
+                    tela = Tela.CONFIG
+                },
+                aoExportar = {
+                    menuAberto = false
+                    exportarBackup()
+                },
+                aoImportar = {
+                    menuAberto = false
+                    importar.launch(arrayOf("application/json", "*/*"))
+                },
+            )
+            if (editandoNome) {
+                CartaoEditarNome(
+                    nomeAtual = d.nomeUsuario ?: "",
+                    aoFechar = { editandoNome = false },
+                    aoSalvar = { nome ->
+                        d.nomeUsuario = nome
+                        gravar()
+                        editandoNome = false
+                    },
+                )
+            }
+            if (primeiraVez) {
+                PrimeiraVez(
+                    aoContinuar = { nome, origem ->
+                        d.nomeUsuario = nome
+                        gravar()
+                        bemVindo = nome
+                        primeiraVez = false
+                    },
+                    aoAviso = { aviso = it },
+                )
+            }
+            bemVindo?.let { nome ->
+                BemVindo(nome) { bemVindo = null }
+            }
+        }
+        aviso?.let { a ->
+            CartaoAviso(
+                aviso = a,
+                aoFechar = { aviso = null },
+                aoCompartilhar = { compartilharBackup() },
+            )
+        }
+        AnimatedVisibility(
+            visible = abertura,
+            exit = fadeOut(tween(350)),
+        ) {
+            Abertura()
+        }
+    }
+}
+
+
+fun abrirWhats(ctx: android.content.Context, dados: Dados, a: Aluno) {
+    val texto = mensagemCobranca(dados, a)
+    val uri = Uri.parse(
+        "https://wa.me/" + numeroWhats(a.whats) +
+            "?text=" + Uri.encode(texto),
+    )
+    ctx.startActivity(Intent(Intent.ACTION_VIEW, uri))
+}
+
+fun salvarNosDownloads(ctx: android.content.Context, texto: String): Uri {
+    if (Build.VERSION.SDK_INT >= 29) {
+        val valores = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, "qualifica-backup.json")
+            put(MediaStore.Downloads.MIME_TYPE, "application/json")
+            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+        }
+        val resolver = ctx.contentResolver
+        // Sobrescreve o backup anterior de mesmo nome, como o Cordova fazia.
+        resolver.query(
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            arrayOf(MediaStore.Downloads._ID),
+            "${MediaStore.Downloads.DISPLAY_NAME} = ?",
+            arrayOf("qualifica-backup.json"),
+            null,
+        )?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(0)
+                resolver.delete(
+                    Uri.withAppendedPath(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        id.toString(),
+                    ),
+                    null,
+                    null,
+                )
+            }
+        }
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, valores)
+            ?: throw IllegalStateException("sem uri")
+        resolver.openOutputStream(uri)?.use { it.write(texto.toByteArray()) }
+            ?: throw IllegalStateException("sem saida")
+        return uri
+    }
+    val arquivo = File(
+        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+        "qualifica-backup.json",
+    )
+    arquivo.writeText(texto)
+    return FileProvider.getUriForFile(ctx, "com.emery.qualifica.arquivos", arquivo)
+}
+
+@Composable
+fun TextoQualifica(
+    texto: String,
+    tamanho: Int,
+    peso: FontWeight = FontWeight.Normal,
+    cor: Color = Marinho,
+    modifier: Modifier = Modifier,
+    alinhamento: TextAlign? = null,
+    espacamento: Float = 0f,
+    maxLinhas: Int = Int.MAX_VALUE,
+) {
+    Text(
+        text = texto,
+        modifier = modifier,
+        style = TextStyle(
+            fontFamily = FonteInter,
+            fontSize = tamanho.sp,
+            fontWeight = peso,
+            color = cor,
+            letterSpacing = espacamento.sp,
+            textAlign = alinhamento,
+        ),
+        maxLines = maxLinhas,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
+fun BotaoQualifica(
+    texto: String,
+    fundo: Color,
+    corTexto: Color = Color.White,
+    modifier: Modifier = Modifier,
+    aoClicar: () -> Unit,
+) {
+    var apertado by remember { mutableStateOf(false) }
+    val escala by animateFloatAsState(
+        if (apertado) 0.98f else 1f,
+        tween(120),
+        label = "botao",
+    )
+    Box(
+        modifier
+            .scale(escala)
+            .clip(RoundedCornerShape(13.dp))
+            .background(fundo)
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onPress = {
+                        apertado = true
+                        tryAwaitRelease()
+                        apertado = false
+                    },
+                    onTap = { aoClicar() },
+                )
+            }
+            .padding(vertical = 13.dp, horizontal = 16.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        TextoQualifica(texto, 14, FontWeight.Bold, corTexto)
+    }
+}
+
+@Composable
+fun Abertura() {
+    var entrou by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { entrou = true }
+    val escala by animateFloatAsState(
+        if (entrou) 1f else 0.72f,
+        spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessLow),
+        label = "abertura",
+    )
+    val alfa by animateFloatAsState(if (entrou) 1f else 0f, tween(550), label = "alfa")
+    Column(
+        Modifier.fillMaxSize().background(Color.White),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Image(
+            painterResource(R.drawable.logo_abertura),
+            contentDescription = null,
+            modifier = Modifier.width(300.dp).scale(escala).alpha(alfa),
+            contentScale = ContentScale.FillWidth,
+        )
+        Image(
+            painterResource(R.drawable.logo_completa),
+            contentDescription = "Cursos Qualifica",
+            modifier = Modifier.width(300.dp).offset(y = (-16).dp).alpha(alfa),
+            contentScale = ContentScale.FillWidth,
+        )
+        TextoQualifica(
+            "CONECTAR · ENSINAR · EVOLUIR",
+            13,
+            FontWeight.Bold,
+            VerdeAzulado,
+            espacamento = 1.8f,
+        )
+    }
+}
+
+@Composable
+fun TopoApp(nomeUsuario: String?, aoMenu: () -> Unit, aoEditarNome: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(Fundo.copy(alpha = 0.72f))
+            .padding(start = 22.dp, end = 22.dp, top = 14.dp, bottom = 10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Image(
+                painterResource(R.drawable.logo_isotipo),
+                contentDescription = null,
+                modifier = Modifier.size(42.dp),
+                contentScale = ContentScale.Fit,
+            )
+            Spacer(Modifier.width(6.dp))
+            Column {
+                TextoQualifica(
+                    "CURSOS",
+                    11,
+                    FontWeight.Bold,
+                    CinzaTexto,
+                    Modifier.padding(start = 2.dp),
+                    espacamento = 3f,
+                )
+                TextoQualifica("Qualifica", 23, FontWeight.ExtraBold)
+            }
+            Spacer(Modifier.weight(1f))
+            Box(
+                Modifier
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.White)
+                    .border(1.dp, Borda, RoundedCornerShape(14.dp))
+                    .clickable { aoMenu() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    repeat(3) {
+                        Box(
+                            Modifier.width(20.dp).height(3.dp)
+                                .clip(RoundedCornerShape(99.dp)).background(Marinho),
+                        )
+                    }
+                }
+            }
+        }
+        if (!nomeUsuario.isNullOrEmpty()) {
+            TextoQualifica(
+                "Olá, $nomeUsuario",
+                14,
+                FontWeight.SemiBold,
+                CinzaTexto,
+                Modifier
+                    .padding(top = 6.dp)
+                    .clickable { aoEditarNome() }
+                    .padding(vertical = 4.dp),
+            )
+        }
+    }
+}
+
+@Composable
+fun BotaoNovo(modifier: Modifier, aoClicar: () -> Unit) {
+    var apertado by remember { mutableStateOf(false) }
+    val escala by animateFloatAsState(
+        if (apertado) 0.9f else 1f,
+        tween(150),
+        label = "novo",
+    )
+    Box(
+        modifier
+            .padding(end = 20.dp, bottom = 24.dp)
+            .size(62.dp)
+            .scale(escala)
+            .clip(RoundedCornerShape(20.dp))
+            .background(Azul)
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onPress = {
+                        apertado = true
+                        tryAwaitRelease()
+                        apertado = false
+                    },
+                    onTap = { aoClicar() },
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        TextoQualifica("+", 30, FontWeight.Normal, Color.White)
+    }
+}
+
+@Composable
+fun Campo(
+    rotulo: String,
+    valor: String,
+    aoMudar: (String) -> Unit,
+    teclado: KeyboardType = KeyboardType.Text,
+    placeholder: String = "",
+    linhas: Int = 1,
+    foco: FocusRequester? = null,
+) {
+    TextoQualifica(rotulo, 13, FontWeight.Bold, Color(0xFF334155))
+    OutlinedTextField(
+        value = valor,
+        onValueChange = aoMudar,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, bottom = 15.dp)
+            .then(if (foco != null) Modifier.focusRequester(foco) else Modifier),
+        placeholder = {
+            if (placeholder.isNotEmpty()) {
+                TextoQualifica(placeholder, 16, cor = Color(0xFF94A3B8))
+            }
+        },
+        keyboardOptions = KeyboardOptions(keyboardType = teclado),
+        minLines = linhas,
+        maxLines = if (linhas > 1) linhas else 1,
+        shape = RoundedCornerShape(15.dp),
+        textStyle = TextStyle(
+            fontFamily = FonteInter,
+            fontSize = 16.sp,
+            color = Marinho,
+        ),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = Azul,
+            unfocusedBorderColor = Color(0xFFE2E8F0),
+            focusedContainerColor = Color.White,
+            unfocusedContainerColor = Color.White,
+            cursorColor = Azul,
+        ),
+    )
+}
+
+@Composable
+fun TelaInicio(
+    dados: Dados,
+    aoHistorico: () -> Unit,
+    aoCobrar: (Aluno) -> Unit,
+    aoRecebi: (Aluno) -> Unit,
+    aoDesfazer: (Aluno) -> Unit,
+    aoEditar: (Int) -> Unit,
+) {
+    var busca by remember { mutableStateOf("") }
+    var filtro by remember { mutableStateOf("todos") }
+    val hoje = LocalDate.now()
+    val resumo = resumoMes(dados, hoje)
+    val ordem = mapOf(
+        TipoStatus.ATRASO to 0,
+        TipoStatus.AVISO to 1,
+        TipoStatus.FUTURO to 2,
+        TipoStatus.OK to 3,
+    )
+    val lista = dados.alunos.mapIndexed { i, a -> Triple(a, i, status(a, hoje)) }
+        .filter { (a, _, s) ->
+            (filtro == "todos" || filtro == s.tipo.name.lowercase()) &&
+                (a.nome + " " + a.resp + " " + a.curso)
+                    .lowercase().contains(busca.lowercase())
+        }
+        .sortedBy { ordem[it.third.tipo] }
+
+    LazyColumn(
+        Modifier.fillMaxSize().widthIn(max = 560.dp).padding(horizontal = 18.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 110.dp),
+    ) {
+        item {
+            // Cartao do mes, toque abre o historico.
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(
+                        Brush.linearGradient(listOf(Marinho, Azul)),
+                    )
+                    .clickable { aoHistorico() }
+                    .padding(22.dp),
+            ) {
+                // Anel verde-azulado no canto, como no atual.
+                Box(
+                    Modifier
+                        .align(Alignment.BottomEnd)
+                        .offset(x = 34.dp, y = 54.dp)
+                        .size(150.dp)
+                        .border(26.dp, VerdeAzulado.copy(alpha = 0.35f), CircleShape),
+                )
+                Column {
+                    TextoQualifica(
+                        "RECEBIDO EM " + nomeMes(YearMonth.from(hoje)).uppercase(),
+                        12,
+                        FontWeight.SemiBold,
+                        Color(0xFFBFDBFE),
+                        espacamento = 0.7f,
+                    )
+                    TextoQualifica(
+                        fmtValor(resumo.recebido),
+                        36,
+                        FontWeight.ExtraBold,
+                        Color.White,
+                        Modifier.padding(top = 6.dp, bottom = 2.dp),
+                    )
+                    TextoQualifica(
+                        "${resumo.pagos} de ${resumo.ativos} mensalidades recebidas",
+                        13,
+                        cor = Color(0xFFDBEAFE),
+                    )
+                    val fracao = if (resumo.esperado > 0) {
+                        (resumo.recebido / resumo.esperado).toFloat()
+                    } else {
+                        0f
+                    }
+                    val largura by animateFloatAsState(
+                        fracao.coerceIn(0f, 1f),
+                        tween(700),
+                        label = "barra",
+                    )
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = 16.dp)
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(Color.White.copy(alpha = 0.22f)),
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth(largura)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(VerdeAzulado),
+                        )
+                    }
+                    Row(
+                        Modifier.padding(top = 15.dp),
+                        horizontalArrangement = Arrangement.spacedBy(22.dp),
+                    ) {
+                        ColunaResumo("ESPERADO", fmtValor(resumo.esperado))
+                        ColunaResumo("PENDENTE", fmtValor(resumo.pendente))
+                        ColunaResumo(
+                            "VS " + nomeMes(YearMonth.from(hoje).minusMonths(1)).uppercase(),
+                            resumo.comparativo,
+                        )
+                    }
+                    TextoQualifica(
+                        "Toque para ver quem já pagou ›",
+                        12,
+                        cor = Color(0xFFBFDBFE),
+                        modifier = Modifier.padding(top = 13.dp),
+                    )
+                }
+            }
+            Row(
+                Modifier.padding(top = 14.dp, bottom = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Stat(resumo.atrasados, "Atrasados", Color(0xFFDC2626), Modifier.weight(1f))
+                Stat(resumo.vencemEm3Dias, "Vencem em até 3 dias", Color(0xFFD97706), Modifier.weight(1f))
+                Stat(resumo.pagos, "Pagos no mês", Color(0xFF0D9488), Modifier.weight(1f))
+            }
+            OutlinedTextField(
+                value = busca,
+                onValueChange = { busca = it },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { TextoQualifica("Buscar aluno", 16, cor = Color(0xFF94A3B8)) },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                textStyle = TextStyle(fontFamily = FonteInter, fontSize = 16.sp, color = Marinho),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Azul,
+                    unfocusedBorderColor = Color(0xFFE2E8F0),
+                    focusedContainerColor = Color.White,
+                    unfocusedContainerColor = Color.White,
+                    cursorColor = Azul,
+                ),
+            )
+            Row(
+                Modifier
+                    .padding(top = 14.dp, bottom = 16.dp)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Chip("Todos", filtro == "todos") { filtro = "todos" }
+                Chip("Vencidos", filtro == "atraso") { filtro = "atraso" }
+                Chip("Para vencer", filtro == "aviso") { filtro = "aviso" }
+                Chip("Pagos", filtro == "ok") { filtro = "ok" }
+            }
+            if (lista.isEmpty()) {
+                TextoQualifica(
+                    "Nenhum aluno aqui ainda.\nToque em Novo aluno para cadastrar.",
+                    14,
+                    cor = Color(0xFF94A3B8),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp, horizontal = 10.dp),
+                    alinhamento = TextAlign.Center,
+                )
+            }
+        }
+        itemsIndexed(lista) { idx, (a, i, s) ->
+            CartaoAluno(
+                aluno = a,
+                status = s,
+                atrasoAnimacao = idx * 60,
+                aoCobrar = { aoCobrar(a) },
+                aoRecebi = { aoRecebi(a) },
+                aoDesfazer = { aoDesfazer(a) },
+                aoEditar = { aoEditar(i) },
+            )
+        }
+    }
+}
+
+@Composable
+fun ColunaResumo(rotulo: String, valor: String) {
+    Column {
+        TextoQualifica(rotulo, 11, FontWeight.SemiBold, Color(0xFFBFDBFE))
+        TextoQualifica(valor, 16, FontWeight.ExtraBold, Color.White)
+    }
+}
+
+@Composable
+fun Stat(numero: Int, rotulo: String, cor: Color, modifier: Modifier) {
+    Column(
+        modifier
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color.White)
+            .border(1.dp, Borda, RoundedCornerShape(18.dp))
+            .padding(horizontal = 12.dp, vertical = 14.dp),
+    ) {
+        TextoQualifica(numero.toString(), 22, FontWeight.ExtraBold, cor)
+        TextoQualifica(rotulo, 11, FontWeight.SemiBold, CinzaTexto)
+    }
+}
+
+@Composable
+fun Chip(texto: String, ativo: Boolean, aoClicar: () -> Unit) {
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(99.dp))
+            .background(if (ativo) Marinho else Color.White)
+            .border(
+                1.dp,
+                if (ativo) Marinho else Color(0xFFE2E8F0),
+                RoundedCornerShape(99.dp),
+            )
+            .clickable { aoClicar() }
+            .padding(horizontal = 15.dp, vertical = 9.dp),
+    ) {
+        TextoQualifica(
+            texto,
+            13,
+            FontWeight.Bold,
+            if (ativo) Color.White else Color(0xFF475569),
+        )
+    }
+}
+
+@Composable
+fun CartaoAluno(
+    aluno: Aluno,
+    status: Status,
+    atrasoAnimacao: Int,
+    aoCobrar: () -> Unit,
+    aoRecebi: () -> Unit,
+    aoDesfazer: () -> Unit,
+    aoEditar: () -> Unit,
+) {
+    var entrou by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(atrasoAnimacao.toLong())
+        entrou = true
+    }
+    val alfa by animateFloatAsState(if (entrou) 1f else 0f, tween(450), label = "aluno")
+    val sobe by animateFloatAsState(if (entrou) 0f else 16f, tween(450), label = "sobe")
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(bottom = 10.dp)
+            .offset(y = sobe.dp)
+            .alpha(alfa)
+            .clip(RoundedCornerShape(20.dp))
+            .background(Color.White)
+            .border(1.dp, Borda, RoundedCornerShape(20.dp))
+            .padding(16.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(Color(0xFFEFF6FF)),
+                contentAlignment = Alignment.Center,
+            ) {
+                TextoQualifica(iniciais(aluno.nome), 15, FontWeight.ExtraBold, Azul)
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                TextoQualifica(aluno.nome, 16, FontWeight.Bold, maxLinhas = 1)
+                TextoQualifica(
+                    aluno.curso + " · vence dia " + aluno.dia +
+                        if (aluno.resp.isNotEmpty()) " · resp. " + aluno.resp else "",
+                    12,
+                    cor = CinzaTexto,
+                    modifier = Modifier.padding(top = 3.dp),
+                )
+            }
+            Selo(status)
+        }
+        Row(
+            Modifier.padding(top = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (status.tipo != TipoStatus.OK) {
+                BotaoWhats(Modifier.weight(1.6f)) { aoCobrar() }
+                BotaoQualifica("Recebi", Azul, modifier = Modifier.weight(1f)) { aoRecebi() }
+            } else {
+                BotaoQualifica(
+                    "Desfazer pagamento",
+                    Color(0xFFF1F5F9),
+                    Marinho,
+                    Modifier.weight(1f),
+                ) { aoDesfazer() }
+            }
+            BotaoQualifica("Editar", Color(0xFFF1F5F9), Marinho) { aoEditar() }
+        }
+    }
+}
+
+@Composable
+fun Selo(status: Status) {
+    val (fundo, cor) = when (status.tipo) {
+        TipoStatus.ATRASO -> Color(0xFFFEE2E2) to Color(0xFFB91C1C)
+        TipoStatus.AVISO -> Color(0xFFFEF3C7) to Color(0xFF92400E)
+        TipoStatus.OK -> Color(0xFFCCFBF1) to Color(0xFF0F766E)
+        TipoStatus.FUTURO -> Color(0xFFE0E7FF) to Color(0xFF3730A3)
+    }
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(99.dp))
+            .background(fundo)
+            .padding(horizontal = 9.dp, vertical = 6.dp),
+    ) {
+        TextoQualifica(status.texto, 10, FontWeight.ExtraBold, cor)
+    }
+}
+
+@Composable
+fun BotaoWhats(modifier: Modifier, aoClicar: () -> Unit) {
+    Box(
+        modifier
+            .clip(RoundedCornerShape(13.dp))
+            .background(VerdeWhats)
+            .clickable { aoClicar() }
+            .padding(vertical = 13.dp, horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconeWhats()
+            Spacer(Modifier.width(9.dp))
+            TextoQualifica("Enviar no WhatsApp", 14, FontWeight.Bold, Color.White)
+        }
+    }
+}
+
+@Composable
+fun IconeWhats() {
+    androidx.compose.foundation.Canvas(Modifier.size(20.dp)) {
+        val escala = size.width / 24f
+        val caminho = Path().apply {
+            moveTo(12f * escala, 2f * escala)
+            cubicTo(
+                6.5f * escala, 2f * escala,
+                2f * escala, 6.5f * escala,
+                2f * escala, 12f * escala,
+            )
+            cubicTo(
+                2f * escala, 13.8f * escala,
+                2.5f * escala, 15.5f * escala,
+                3.4f * escala, 16.9f * escala,
+            )
+            lineTo(2f * escala, 22f * escala)
+            lineTo(7.3f * escala, 20.7f * escala)
+            cubicTo(
+                8.7f * escala, 21.5f * escala,
+                10.3f * escala, 22f * escala,
+                12f * escala, 22f * escala,
+            )
+            cubicTo(
+                17.5f * escala, 22f * escala,
+                22f * escala, 17.5f * escala,
+                22f * escala, 12f * escala,
+            )
+            cubicTo(
+                22f * escala, 6.5f * escala,
+                17.5f * escala, 2f * escala,
+                12f * escala, 2f * escala,
+            )
+            close()
+        }
+        drawPath(caminho, Color.White)
+        drawCircle(
+            Color.White,
+            radius = 1.6f * escala,
+            center = Offset(12f * escala, 12f * escala),
+        )
+    }
+}
+
+@Composable
+fun TelaForm(
+    dados: Dados,
+    editando: Int,
+    aoVoltar: () -> Unit,
+    aoSalvar: (Aluno) -> Unit,
+    aoExcluir: () -> Unit,
+    aoAviso: (AvisoCartao) -> Unit,
+) {
+    val existente = dados.alunos.getOrNull(editando)
+    var nome by remember(editando) { mutableStateOf(existente?.nome ?: "") }
+    var resp by remember(editando) { mutableStateOf(existente?.resp ?: "") }
+    var whats by remember(editando) { mutableStateOf(existente?.whats ?: "") }
+    var curso by remember(editando) { mutableStateOf(existente?.curso ?: CURSO_BASICA) }
+    var dia by remember(editando) { mutableStateOf((existente?.dia ?: 10).toString()) }
+    var inicio by remember(editando) {
+        mutableStateOf(existente?.inicio?.ifEmpty { chaveMes(LocalDate.now()) }
+            ?: chaveMes(LocalDate.now()))
+    }
+    var cursoAberto by remember { mutableStateOf(false) }
+    var inicioAberto by remember { mutableStateOf(false) }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .widthIn(max = 560.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp, vertical = 22.dp),
+    ) {
+        TextoQualifica(
+            if (editando >= 0) "Editar aluno" else "Novo aluno",
+            19,
+            FontWeight.ExtraBold,
+            modifier = Modifier.padding(bottom = 18.dp),
+        )
+        Campo("Nome do aluno", nome, { nome = it })
+        Campo("Responsável (se houver)", resp, { resp = it })
+        Campo(
+            "WhatsApp com DDD",
+            whats,
+            { whats = it },
+            KeyboardType.Phone,
+            "(91) 99999-9999",
+        )
+        TextoQualifica("Curso", 13, FontWeight.Bold, Color(0xFF334155))
+        Box(Modifier.padding(top = 6.dp, bottom = 15.dp)) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(Color.White)
+                    .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(15.dp))
+                    .clickable { cursoAberto = true }
+                    .padding(15.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextoQualifica(curso, 16, modifier = Modifier.weight(1f))
+                    TextoQualifica("▾", 16, cor = CinzaTexto)
+                }
+            }
+            DropdownMenu(expanded = cursoAberto, onDismissRequest = { cursoAberto = false }) {
+                CURSOS.forEach { c ->
+                    DropdownMenuItem(
+                        text = { TextoQualifica(c, 16) },
+                        onClick = {
+                            curso = c
+                            cursoAberto = false
+                        },
+                    )
+                }
+            }
+        }
+        Campo("Dia do vencimento", dia, { dia = it.filter { ch -> ch.isDigit() } }, KeyboardType.Number)
+        TextoQualifica("Primeiro vencimento", 13, FontWeight.Bold, Color(0xFF334155))
+        Box(Modifier.padding(top = 6.dp, bottom = 4.dp)) {
+            val mesInicio = runCatching { YearMonth.parse(inicio) }.getOrNull()
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(Color.White)
+                    .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(15.dp))
+                    .clickable { inicioAberto = true }
+                    .padding(15.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextoQualifica(
+                        mesInicio?.let {
+                            nomeMes(it).replaceFirstChar { ch -> ch.uppercase() } +
+                                " de " + it.year
+                        } ?: inicio,
+                        16,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextoQualifica("▾", 16, cor = CinzaTexto)
+                }
+            }
+            DropdownMenu(expanded = inicioAberto, onDismissRequest = { inicioAberto = false }) {
+                val base = YearMonth.now().minusMonths(12)
+                for (m in 0..24) {
+                    val mes = base.plusMonths(m.toLong())
+                    DropdownMenuItem(
+                        text = {
+                            TextoQualifica(
+                                nomeMes(mes).replaceFirstChar { it.uppercase() } +
+                                    " de " + mes.year,
+                                16,
+                            )
+                        },
+                        onClick = {
+                            inicio = chaveMes(mes)
+                            inicioAberto = false
+                        },
+                    )
+                }
+            }
+        }
+        TextoQualifica(
+            "Mês em que a primeira mensalidade vence. Se o aluno entrou perto " +
+                "do dia escolhido, deixe para o mês seguinte.",
+            12,
+            cor = Color(0xFF94A3B8),
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        Row(
+            Modifier.padding(top = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            BotaoQualifica("Voltar", Color(0xFFF1F5F9), Marinho, Modifier.weight(1f)) {
+                aoVoltar()
+            }
+            BotaoQualifica("Salvar aluno", Azul, modifier = Modifier.weight(2f)) {
+                val aluno = Aluno(
+                    nome = nome.trim(),
+                    resp = resp.trim(),
+                    whats = whats.trim(),
+                    curso = curso,
+                    dia = (dia.toIntOrNull() ?: 10).coerceIn(1, 31),
+                    inicio = inicio.ifEmpty { chaveMes(LocalDate.now()) },
+                    pagos = existente?.pagos ?: mutableMapOf(),
+                )
+                if (aluno.nome.isEmpty() ||
+                    aluno.whats.filter { it.isDigit() }.length < 10
+                ) {
+                    aoAviso(
+                        AvisoCartao(
+                            "Falta um dado",
+                            "Preencha o nome e o WhatsApp com DDD para salvar o aluno.",
+                        ),
+                    )
+                } else {
+                    aoSalvar(aluno)
+                }
+            }
+        }
+        if (editando >= 0) {
+            BotaoQualifica(
+                "Excluir aluno",
+                Color(0xFFF1F5F9),
+                Color(0xFFB91C1C),
+                Modifier.fillMaxWidth().padding(top = 10.dp),
+            ) { aoExcluir() }
+        }
+        Spacer(Modifier.height(110.dp))
+    }
+}
+
+@Composable
+fun TelaHistorico(dados: Dados, aoVoltar: () -> Unit) {
+    var desloc by remember { mutableIntStateOf(0) }
+    val mes = YearMonth.now().plusMonths(desloc.toLong())
+    val chave = chaveMes(mes)
+    val pagos = dados.alunos.filter { it.pagos.containsKey(chave) }
+        .sortedByDescending { it.pagos[chave] }
+    val total = pagos.sumOf { valorDoAluno(dados, it) }
+    Column(
+        Modifier
+            .fillMaxSize()
+            .widthIn(max = 560.dp)
+            .padding(horizontal = 18.dp),
+    ) {
+        TextoQualifica(
+            "Pagamentos de " + nomeMes(mes),
+            19,
+            FontWeight.ExtraBold,
+            modifier = Modifier.padding(top = 22.dp, bottom = 18.dp),
+        )
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            BotaoSeta("‹", true) { desloc -= 1 }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                TextoQualifica(
+                    nomeMes(mes).replaceFirstChar { it.uppercase() } + " de " + mes.year,
+                    18,
+                    FontWeight.ExtraBold,
+                )
+                TextoQualifica(
+                    "${pagos.size} pagamento${if (pagos.size == 1) "" else "s"} · " +
+                        fmtValor(total),
+                    13,
+                    cor = CinzaTexto,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+            BotaoSeta("›", desloc < 0) {
+                desloc = minOf(0, desloc + 1)
+            }
+        }
+        LazyColumn(
+            Modifier.weight(1f),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 16.dp),
+        ) {
+            if (pagos.isEmpty()) {
+                item {
+                    TextoQualifica(
+                        "Nenhum pagamento registrado neste mês.",
+                        14,
+                        cor = Color(0xFF94A3B8),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp),
+                        alinhamento = TextAlign.Center,
+                    )
+                }
+            }
+            itemsIndexed(pagos) { _, a ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Color.White)
+                        .border(1.dp, Borda, RoundedCornerShape(20.dp))
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier.size(46.dp).clip(RoundedCornerShape(15.dp))
+                            .background(Color(0xFFEFF6FF)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        TextoQualifica(iniciais(a.nome), 15, FontWeight.ExtraBold, Azul)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        TextoQualifica(a.nome, 16, FontWeight.Bold, maxLinhas = 1)
+                        val pagoEm = runCatching {
+                            Instant.parse(a.pagos[chave])
+                                .atZone(java.time.ZoneId.systemDefault())
+                                .toLocalDate()
+                                .format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+                        }.getOrDefault("")
+                        TextoQualifica(
+                            a.curso + " · pago em " + pagoEm,
+                            12,
+                            cor = CinzaTexto,
+                            modifier = Modifier.padding(top = 3.dp),
+                        )
+                    }
+                    TextoQualifica(
+                        fmtValor(valorDoAluno(dados, a)),
+                        16,
+                        FontWeight.ExtraBold,
+                        Color(0xFF0D9488),
+                    )
+                }
+            }
+        }
+        BotaoQualifica(
+            "Voltar",
+            Color(0xFFF1F5F9),
+            Marinho,
+            Modifier.fillMaxWidth().padding(bottom = 110.dp),
+        ) { aoVoltar() }
+    }
+}
+
+@Composable
+fun BotaoSeta(texto: String, ativa: Boolean, aoClicar: () -> Unit) {
+    Box(
+        Modifier
+            .size(52.dp)
+            .alpha(if (ativa) 1f else 0.35f)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFFF1F5F9))
+            .clickable { aoClicar() },
+        contentAlignment = Alignment.Center,
+    ) {
+        TextoQualifica(texto, 24, FontWeight.Bold)
+    }
+}
+
+@Composable
+fun TelaConfig(
+    dados: Dados,
+    aoVoltar: () -> Unit,
+    aoSalvar: () -> Unit,
+    aoAviso: (AvisoCartao) -> Unit,
+) {
+    var valorBasica by remember {
+        mutableStateOf(formatarValorCampo(dados.valores[CURSO_BASICA] ?: 150.0))
+    }
+    var valorAvancada by remember {
+        mutableStateOf(formatarValorCampo(dados.valores[CURSO_AVANCADA] ?: 200.0))
+    }
+    var msgAntes by remember { mutableStateOf(dados.msgAntes) }
+    var msgHoje by remember { mutableStateOf(dados.msgHoje) }
+    var msgDepois by remember { mutableStateOf(dados.msgDepois) }
+    Column(
+        Modifier
+            .fillMaxSize()
+            .widthIn(max = 560.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp, vertical = 22.dp),
+    ) {
+        TextoQualifica(
+            "Mensalidade e mensagem",
+            19,
+            FontWeight.ExtraBold,
+            modifier = Modifier.padding(bottom = 18.dp),
+        )
+        Campo(
+            "Informática Básica (R$)",
+            valorBasica,
+            { valorBasica = it },
+            KeyboardType.Decimal,
+        )
+        Campo(
+            "Informática Básica e Avançada (R$)",
+            valorAvancada,
+            { valorAvancada = it },
+            KeyboardType.Decimal,
+        )
+        Campo("Mensagem antes do vencimento", msgAntes, { msgAntes = it }, linhas = 4)
+        Campo("Mensagem no dia do vencimento", msgHoje, { msgHoje = it }, linhas = 4)
+        Campo("Mensagem depois do vencimento", msgDepois, { msgDepois = it }, linhas = 4)
+        TextoQualifica(
+            "Use {nome}, {valor}, {vencimento} e {dias}. O aplicativo escolhe " +
+                "a mensagem certa sozinho, conforme o dia. A mensagem abre pronta " +
+                "no WhatsApp do aluno ou responsável, é só conferir e enviar.",
+            13,
+            cor = CinzaTexto,
+        )
+        Row(
+            Modifier.padding(top = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            BotaoQualifica("Voltar", Color(0xFFF1F5F9), Marinho, Modifier.weight(1f)) {
+                aoVoltar()
+            }
+            BotaoQualifica("Salvar", Azul, modifier = Modifier.weight(2f)) {
+                dados.valores[CURSO_BASICA] =
+                    parseValor(valorBasica).takeIf { it > 0 }
+                        ?: dados.valores[CURSO_BASICA] ?: 150.0
+                dados.valores[CURSO_AVANCADA] =
+                    parseValor(valorAvancada).takeIf { it > 0 }
+                        ?: dados.valores[CURSO_AVANCADA] ?: 200.0
+                dados.msgAntes = msgAntes
+                dados.msgHoje = msgHoje
+                dados.msgDepois = msgDepois
+                aoSalvar()
+                aoAviso(
+                    AvisoCartao(
+                        "Tudo salvo",
+                        "Os valores e as mensagens foram atualizados.",
+                    ),
+                )
+            }
+        }
+        Spacer(Modifier.height(110.dp))
+    }
+}
+
+fun formatarValorCampo(v: Double): String =
+    if (v == v.roundToInt().toDouble()) v.roundToInt().toString()
+    else String.format(Locale.US, "%.2f", v).replace(".", ",")
+
+@Composable
+fun Gaveta(
+    aberta: Boolean,
+    aoFechar: () -> Unit,
+    aoConfig: () -> Unit,
+    aoExportar: () -> Unit,
+    aoImportar: () -> Unit,
+) {
+    AnimatedVisibility(
+        visible = aberta,
+        enter = fadeIn(tween(250)),
+        exit = fadeOut(tween(250)),
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Marinho.copy(alpha = 0.45f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { aoFechar() },
+        )
+    }
+    AnimatedVisibility(
+        visible = aberta,
+        enter = slideInHorizontally(tween(300)) { it },
+        exit = slideOutHorizontally(tween(300)) { it },
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
+            Column(
+                Modifier
+                    .fillMaxHeight()
+                    .width(320.dp)
+                    .background(Color.White)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 24.dp),
+            ) {
+                Row(
+                    Modifier.padding(bottom = 26.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Image(
+                        painterResource(R.drawable.logo_isotipo),
+                        contentDescription = null,
+                        modifier = Modifier.size(38.dp),
+                        contentScale = ContentScale.Fit,
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        TextoQualifica(
+                            "CURSOS",
+                            11,
+                            FontWeight.Bold,
+                            CinzaTexto,
+                            espacamento = 3f,
+                        )
+                        TextoQualifica("Qualifica", 20, FontWeight.ExtraBold)
+                    }
+                }
+                ItemMenu("R$", "Mensalidade e mensagem", "Valores por curso e texto de cobrança", aoConfig)
+                ItemMenu("↓", "Exportar backup", "Salvar os alunos em um arquivo", aoExportar)
+                ItemMenu("↑", "Importar backup", "Recuperar alunos de um arquivo", aoImportar)
+                TextoQualifica(
+                    "Os dados ficam salvos neste celular. Faça backup de vez em " +
+                        "quando para não perder os cadastros.",
+                    12,
+                    cor = Color(0xFF94A3B8),
+                    modifier = Modifier.padding(top = 22.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ItemMenu(icone: String, titulo: String, detalhe: String, aoClicar: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(bottom = 10.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(Fundo)
+            .border(1.dp, Color(0xFFEEF2F7), RoundedCornerShape(16.dp))
+            .clickable { aoClicar() }
+            .padding(horizontal = 16.dp, vertical = 17.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(42.dp).clip(RoundedCornerShape(13.dp))
+                .background(Color(0xFFEFF6FF)),
+            contentAlignment = Alignment.Center,
+        ) {
+            TextoQualifica(icone, 19, FontWeight.ExtraBold, Azul)
+        }
+        Spacer(Modifier.width(14.dp))
+        Column {
+            TextoQualifica(titulo, 16, FontWeight.SemiBold)
+            TextoQualifica(
+                detalhe,
+                12,
+                FontWeight.Medium,
+                CinzaTexto,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+    }
+}
+
+@Composable
+fun CartaoAviso(
+    aviso: AvisoCartao,
+    aoFechar: () -> Unit,
+    aoCompartilhar: () -> Unit,
+) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0F172A).copy(alpha = 0.45f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) { aoFechar() },
+    )
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(16.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(Color.White)
+                .padding(22.dp),
+        ) {
+            Box(
+                Modifier.size(44.dp).clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFFEFF6FF)),
+                contentAlignment = Alignment.Center,
+            ) {
+                TextoQualifica("Q", 22, FontWeight.ExtraBold, Azul)
+            }
+            Spacer(Modifier.height(12.dp))
+            TextoQualifica(aviso.titulo, 17, FontWeight.ExtraBold)
+            TextoQualifica(
+                aviso.texto,
+                14,
+                cor = Color(0xFF475569),
+                modifier = Modifier.padding(top = 8.dp, bottom = 16.dp),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (aviso.compartilhar) {
+                    BotaoQualifica(
+                        "Compartilhar",
+                        Azul,
+                        modifier = Modifier.weight(1f),
+                    ) { aoCompartilhar() }
+                    BotaoQualifica(
+                        "Fechar",
+                        Azul,
+                        modifier = Modifier.weight(1f),
+                    ) { aoFechar() }
+                } else if (aviso.acao != null) {
+                    BotaoQualifica(
+                        aviso.acao,
+                        Azul,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        aoFechar()
+                        aviso.aoConfirmar?.invoke()
+                    }
+                    BotaoQualifica(
+                        "Cancelar",
+                        Azul,
+                        modifier = Modifier.weight(1f),
+                    ) { aoFechar() }
+                } else {
+                    BotaoQualifica(
+                        "Entendi",
+                        Azul,
+                        modifier = Modifier.weight(1f),
+                    ) { aoFechar() }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun CartaoEditarNome(
+    nomeAtual: String,
+    aoFechar: () -> Unit,
+    aoSalvar: (String) -> Unit,
+) {
+    var nome by remember { mutableStateOf(nomeAtual) }
+    val foco = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        delay(250)
+        foco.requestFocus()
+    }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Marinho.copy(alpha = 0.45f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) { aoFechar() },
+    )
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .widthIn(max = 480.dp)
+                .padding(horizontal = 18.dp, vertical = 22.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(Color.White)
+                .padding(24.dp),
+        ) {
+            TextoQualifica("Seu nome", 20, FontWeight.ExtraBold)
+            TextoQualifica(
+                "É assim que o aplicativo vai te receber.",
+                14,
+                cor = CinzaTexto,
+                modifier = Modifier.padding(top = 6.dp, bottom = 16.dp),
+            )
+            OutlinedTextField(
+                value = nome,
+                onValueChange = { nome = it },
+                modifier = Modifier.fillMaxWidth().focusRequester(foco),
+                placeholder = { TextoQualifica("Seu nome", 16, cor = Color(0xFF94A3B8)) },
+                singleLine = true,
+                shape = RoundedCornerShape(15.dp),
+                textStyle = TextStyle(fontFamily = FonteInter, fontSize = 16.sp, color = Marinho),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Azul,
+                    unfocusedBorderColor = Color(0xFFE2E8F0),
+                    focusedContainerColor = Color.White,
+                    unfocusedContainerColor = Color.White,
+                    cursorColor = Azul,
+                ),
+            )
+            Row(
+                Modifier.padding(top = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                BotaoQualifica("Cancelar", Color(0xFFF1F5F9), Marinho, Modifier.weight(1f)) {
+                    aoFechar()
+                }
+                BotaoQualifica("Salvar", Azul, modifier = Modifier.weight(1f)) {
+                    if (nome.trim().isNotEmpty()) aoSalvar(nome.trim())
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PrimeiraVez(
+    aoContinuar: (String, Offset) -> Unit,
+    aoAviso: (AvisoCartao) -> Unit,
+) {
+    var nome by remember { mutableStateOf("") }
+    var origemBotao by remember { mutableStateOf(Offset.Zero) }
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Color.White)
+            .padding(28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Image(
+            painterResource(R.drawable.logo_isotipo),
+            contentDescription = null,
+            modifier = Modifier.size(76.dp).padding(bottom = 22.dp),
+            contentScale = ContentScale.Fit,
+        )
+        TextoQualifica("Como você se chama?", 26, FontWeight.ExtraBold)
+        TextoQualifica(
+            "É só para o aplicativo te receber pelo nome. Fica salvo neste celular.",
+            15,
+            cor = CinzaTexto,
+            modifier = Modifier
+                .widthIn(max = 320.dp)
+                .padding(top = 8.dp, bottom = 24.dp),
+            alinhamento = TextAlign.Center,
+        )
+        OutlinedTextField(
+            value = nome,
+            onValueChange = { nome = it },
+            modifier = Modifier.widthIn(max = 340.dp).fillMaxWidth(),
+            placeholder = { TextoQualifica("Seu nome", 18, cor = Color(0xFF94A3B8)) },
+            singleLine = true,
+            shape = RoundedCornerShape(15.dp),
+            textStyle = TextStyle(
+                fontFamily = FonteInter,
+                fontSize = 18.sp,
+                color = Marinho,
+                textAlign = TextAlign.Center,
+            ),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = Azul,
+                unfocusedBorderColor = Color(0xFFE2E8F0),
+                focusedContainerColor = Color.White,
+                unfocusedContainerColor = Color.White,
+                cursorColor = Azul,
+            ),
+        )
+        Spacer(Modifier.height(16.dp))
+        Box(
+            Modifier
+                .onGloballyPositioned { origemBotao = it.positionInRoot() }
+                .clip(RoundedCornerShape(12.dp))
+                .background(Azul)
+                .clickable {
+                    val n = nome.trim()
+                    if (n.isEmpty()) {
+                        aoAviso(
+                            AvisoCartao(
+                                "Como você se chama?",
+                                "Digite seu nome para continuar.",
+                            ),
+                        )
+                    } else {
+                        aoContinuar(n, origemBotao)
+                    }
+                }
+                .padding(horizontal = 30.dp, vertical = 13.dp),
+        ) {
+            TextoQualifica("Continuar", 15, FontWeight.Bold, Color.White)
+        }
+    }
+}
+
+@Composable
+fun BemVindo(nome: String, aoTerminar: () -> Unit) {
+    var entrou by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        entrou = true
+        delay(2700)
+        aoTerminar()
+    }
+    val alfaTitulo by animateFloatAsState(if (entrou) 1f else 0f, tween(500), label = "titulo")
+    var nomeVisivel by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(420)
+        nomeVisivel = true
+    }
+    val alfaNome by animateFloatAsState(if (nomeVisivel) 1f else 0f, tween(500), label = "nome")
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(
+                Brush.linearGradient(listOf(Marinho, Azul)),
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        // Anel verde-azulado no canto e quadrados subindo, como no atual.
+        Box(
+            Modifier
+                .align(Alignment.BottomEnd)
+                .offset(x = 70.dp, y = 70.dp)
+                .size(230.dp)
+                .border(34.dp, VerdeAzulado.copy(alpha = 0.20f), CircleShape),
+        )
+        QuadradosSubindo()
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            TextoQualifica(
+                "BEM-VINDO",
+                15,
+                FontWeight.Bold,
+                Color(0xFFBFDBFE),
+                Modifier.alpha(alfaTitulo),
+                espacamento = 3.3f,
+            )
+            TextoQualifica(
+                nome,
+                36,
+                FontWeight.ExtraBold,
+                Color.White,
+                Modifier.padding(top = 10.dp).alpha(alfaNome),
+            )
+        }
+    }
+}
+
+@Composable
+fun QuadradosSubindo() {
+    val quadrados = remember {
+        List(14) {
+            Triple(
+                (4 + (it * 37 % 92)).toFloat(),
+                6f + (it * 13 % 14),
+                it % 2 == 0,
+            )
+        }
+    }
+    Box(Modifier.fillMaxSize()) {
+        quadrados.forEachIndexed { i, (esquerda, tamanho, verde) ->
+            val progresso = remember { Animatable(0f) }
+            LaunchedEffect(Unit) {
+                delay(380L + i * 90L)
+                progresso.animateTo(1f, tween(2200))
+            }
+            Box(
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .offset(
+                        x = (esquerda * 4).dp,
+                        y = (-progresso.value * 700).dp,
+                    )
+                    .size(tamanho.dp)
+                    .alpha(
+                        when {
+                            progresso.value < 0.18f -> progresso.value / 0.18f * 0.95f
+                            else -> (1f - progresso.value) * 0.95f
+                        },
+                    )
+                    .background(
+                        if (verde) VerdeAzulado else Color(0xFFBFDBFE).copy(alpha = 0.85f),
+                    ),
+            )
+        }
+    }
+}
