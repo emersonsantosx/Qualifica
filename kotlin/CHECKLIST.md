@@ -1,0 +1,84 @@
+# Qualifica Kotlin: checklist do app atual (1.3.4)
+
+Inventário exaustivo do Cordova e conferência da versão Kotlin item a item.
+Condição do Emerson: não deixar nada para trás.
+
+## Abertura e primeira vez
+- [x] Abertura branca com isotipo animado, logo completa, CONECTAR · ENSINAR · EVOLUIR, cerca de 1,4 s
+- [x] Primeira vez: isotipo, "Como você se chama?", explicação, campo centrado, Continuar
+- [x] Nome vazio: aviso em cartão "Como você se chama? / Digite seu nome para continuar."
+- [x] Bem-vindo em degradê marinho/azul, BEM-VINDO, nome grande, anel verde-azulado, quadrados subindo
+- [x] Olá, nome no topo, toque abre cartão "Seu nome" com Cancelar/Salvar, foco no campo
+- [x] Nome salvo nos dados e no backup
+
+## Início
+- [x] Cabeçalho translúcido com isotipo original, CURSOS, Qualifica, botão de menu
+- [x] Cartão do mês em degradê com anel: Recebido em [mês], total, "N de M mensalidades recebidas"
+- [x] Barra de progresso verde-azulada animada
+- [x] ESPERADO, PENDENTE, VS [mês passado] com percentual ou "sem dados"
+- [x] "Toque para ver quem já pagou ›", toque abre histórico
+- [x] Estatísticas: Atrasados, Vencem em até 3 dias, Pagos no mês, cores iguais
+- [x] Busca "Buscar aluno" por nome, responsável e curso
+- [x] Abas Todos, Vencidos, Para vencer, Pagos
+- [x] Lista ordenada atraso, aviso, futuro, pago; animação de entrada em cascata
+- [x] Cartão do aluno: avatar de iniciais, nome, curso, vence dia, resp., selo de status
+- [x] Selos: X DIA(S) DE ATRASO, VENCE HOJE, VENCE EM X DIA(S), VENCE DIA X, PAGO, COMEÇA EM [MÊS]
+- [x] Enviar no WhatsApp verde com ícone, Recebi, Editar
+- [x] Pago mostra Desfazer pagamento e Editar
+- [x] Vazio: "Nenhum aluno aqui ainda. Toque em Novo aluno para cadastrar."
+- [x] Botão + flutuante só no início, encolhe ao apertar
+
+## Cadastro e edição
+- [x] Novo aluno / Editar aluno, campos nome, responsável, WhatsApp com DDD e placeholder
+- [x] Curso só Informática Básica e Informática Básica e Avançada
+- [x] Dia do vencimento 1 a 31, padrão 10, mês curto respeitado (31 vira 28 em fevereiro)
+- [x] Primeiro vencimento com explicação, aluno futuro fora de esperado/pendente/avisos
+- [x] Validação nome e WhatsApp com pelo menos 10 dígitos, aviso "Falta um dado"
+- [x] Voltar e Salvar aluno; Excluir aluno só editando, confirmação em cartão
+- [x] Editar preserva pagamentos
+
+## Cobrança e pagamento
+- [x] WhatsApp abre wa.me com 55 + número, sem duplicar código do país
+- [x] Três mensagens por momento, {nome} é o responsável, {valor}, {vencimento}, {dias}, singular de 1 dia
+- [x] Recebi grava instante do pagamento no mês atual; Desfazer apaga
+- [x] Valores por curso no cartão, histórico e mensagem
+
+## Histórico
+- [x] Pagamentos de [mês], setas ‹ ›, próximo travado no mês atual com opacidade
+- [x] Mês por extenso, total e contagem com singular/plural
+- [x] Pagos ordenados do mais recente, avatar, curso, pago em dd/mm/aaaa, valor
+- [x] Vazio: "Nenhum pagamento registrado neste mês."
+- [x] Botão Voltar
+
+## Menu, configurações e backup
+- [x] Gaveta da direita com logo, Mensalidade e mensagem, Exportar backup, Importar backup e nota de dados no celular
+- [x] Configurações: valores dos dois cursos, três mensagens, explicação das variáveis
+- [x] Salvar mantém valor anterior se campo inválido ou zero, aviso "Tudo salvo"
+- [x] Exportar salva qualifica-backup.json nos Downloads, aviso com Compartilhar/Fechar e sumiço em 3 s
+- [x] Compartilhar só pelo botão, folha do sistema com assunto e mensagem iguais
+- [x] Erro de exportação com aviso igual
+- [x] Importar pelo seletor do sistema, valida alunos, aviso de sucesso ou "Arquivo não reconhecido" sem alterar nada
+- [x] Formatos antigos importam: valor único e sem msgs viram padrão
+
+## Avisos, voltar e notificações
+- [x] Avisos em cartão no app com Q, fundo escuro, toque fora fecha, botões iguais
+- [x] Voltar fecha aviso, cartão de nome e menu; telas voltam ao início; no início não fecha
+- [x] Notificações 3 dias antes, no dia e 1 dia depois às 6h se não pago, próximos 4 meses
+- [x] Textos, canal Mensalidades, ícone pequeno Q, cor azul, toque abre o app
+- [x] Reagenda ao abrir, ao gravar e ao reiniciar; pago cancela o mês
+- [x] Permissão de notificação pedida com explicação no app
+
+## Dados e migração
+- [x] Mesmo esquema JSON do backup, ida e volta sem perder campo, teste campo a campo
+- [x] Migração automática do localStorage do Cordova sem apagar a origem
+- [x] Mesmo pacote com.emery.qualifica e mesma assinatura, instala por cima
+- [x] Ícone adaptativo vetorial da prévia aprovada, centro óptico, bordas lisas
+- [x] Identidade: cores dele, Inter, logo original sem redesenho, retrato travado
+
+## Limites nomeados
+- Aptos não pode ser embutida sem licença: títulos com Inter de apoio, igual ao Android atual.
+- A leitura do localStorage antigo depende do WebView do aparelho; por isso exportar o backup
+  atual antes de instalar por cima e a importação igual continuam parte do processo.
+- O botão de teste de notificação do código antigo não existia na interface (removido da
+  gaveta em 2026-12-25); não foi recriado.
+- Build verde só depois de colar o workflow Kotlin, porque o app do GitHub não edita workflows.
