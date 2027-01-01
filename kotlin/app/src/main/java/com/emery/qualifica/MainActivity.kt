@@ -121,7 +121,12 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -222,6 +227,17 @@ fun AppQualifica(
     var buscaInicio by remember { mutableStateOf("") }
     var filtroInicio by remember { mutableStateOf("todos") }
     val listaInicioState = rememberLazyListState()
+    val formScrollState = rememberScrollState()
+    val configScrollState = rememberScrollState()
+    val historicoState = rememberLazyListState()
+    var alturaTopoPx by remember { mutableIntStateOf(0) }
+    val alturaTopo = with(LocalDensity.current) { alturaTopoPx.toDp() }
+    val estadoDesfoque = rememberHazeState()
+    val rolou = listaInicioState.firstVisibleItemIndex > 0 ||
+        listaInicioState.firstVisibleItemScrollOffset > 24 ||
+        formScrollState.value > 24 || configScrollState.value > 24 ||
+        historicoState.firstVisibleItemIndex > 0 ||
+        historicoState.firstVisibleItemScrollOffset > 24
     val foco = LocalFocusManager.current
     val densidade = LocalDensity.current
     val tecladoAberto = WindowInsets.ime.getBottom(densidade) > 0
@@ -390,13 +406,9 @@ fun AppQualifica(
         val d = dados
         if (d != null) {
             if (versao >= 0) { // recompoe sem resetar busca, filtro e rolagem
-                Column(Modifier.fillMaxSize().statusBarsPadding()) {
-                    TopoApp(
-                        nomeUsuario = d.nomeUsuario,
-                        aoMenu = { menuAberto = true },
-                        aoEditarNome = { editandoNome = true },
-                    )
+                Box(Modifier.fillMaxSize()) {
                     AnimatedContent(
+                        modifier = Modifier.fillMaxSize().hazeSource(estadoDesfoque),
                         targetState = tela,
                         transitionSpec = {
                             (fadeIn(tween(220)) + slideInVertically(tween(320)) { it / 24 })
@@ -407,6 +419,7 @@ fun AppQualifica(
                         when (t) {
                             Tela.INICIO -> TelaInicio(
                                 dados = d,
+                                topoPadding = alturaTopo,
                                 busca = buscaInicio,
                                 aoBuscar = { buscaInicio = it },
                                 filtro = filtroInicio,
@@ -437,6 +450,8 @@ fun AppQualifica(
                             )
                             Tela.FORM -> TelaForm(
                                 dados = d,
+                                topoPadding = alturaTopo,
+                                scrollState = formScrollState,
                                 editando = editando,
                                 aoVoltar = { tela = Tela.INICIO },
                                 aoSalvar = { aluno ->
@@ -464,13 +479,55 @@ fun AppQualifica(
                             )
                             Tela.HISTORICO -> TelaHistorico(
                                 dados = d,
+                                topoPadding = alturaTopo,
+                                listaState = historicoState,
                                 aoVoltar = { tela = Tela.INICIO },
                             )
                             Tela.CONFIG -> TelaConfig(
                                 dados = d,
+                                topoPadding = alturaTopo,
+                                scrollState = configScrollState,
                                 aoVoltar = { tela = Tela.INICIO },
                                 aoSalvar = { gravar() },
                                 aoAviso = { aviso = it },
+                            )
+                        }
+                    }
+                    // Cabecalho fixo sobre a rolagem, desfoque de verdade
+                    // como o backdrop-filter do antigo: blur de 20 dp e
+                    // fundo cinza claro a 72%. Abaixo do Android 12 o
+                    // Haze usa o veu translucido de reserva.
+                    Box(
+                        Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .onGloballyPositioned { alturaTopoPx = it.size.height }
+                            .hazeEffect(estadoDesfoque) {
+                                backgroundColor = Fundo
+                                tints = listOf(HazeTint(Fundo.copy(alpha = 0.72f)))
+                                blurRadius = 20.dp
+                                noiseFactor = 0f
+                                fallbackTint = HazeTint(Fundo.copy(alpha = 0.92f))
+                                inputScale = 0.8f
+                            },
+                    ) {
+                        Column(Modifier.statusBarsPadding()) {
+                            TopoApp(
+                                nomeUsuario = d.nomeUsuario,
+                                aoMenu = { menuAberto = true },
+                                aoEditarNome = { editandoNome = true },
+                            )
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(1.dp)
+                                    .background(
+                                        if (rolou) {
+                                            Marinho.copy(alpha = 0.08f)
+                                        } else {
+                                            Color.Transparent
+                                        },
+                                    ),
                             )
                         }
                     }
@@ -755,7 +812,6 @@ fun TopoApp(nomeUsuario: String?, aoMenu: () -> Unit, aoEditarNome: () -> Unit) 
     Column(
         Modifier
             .fillMaxWidth()
-            .background(Fundo.copy(alpha = 0.72f))
             .padding(start = 22.dp, end = 22.dp, top = 14.dp, bottom = 10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -919,6 +975,7 @@ fun semAcento(texto: String): String =
 @Composable
 fun TelaInicio(
     dados: Dados,
+    topoPadding: Dp,
     busca: String,
     aoBuscar: (String) -> Unit,
     filtro: String,
@@ -950,7 +1007,10 @@ fun TelaInicio(
     LazyColumn(
         Modifier.fillMaxSize().widthIn(max = 560.dp).padding(horizontal = 18.dp),
         state = listaState,
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 110.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+            top = topoPadding + 14.dp,
+            bottom = 110.dp,
+        ),
     ) {
         item {
             // Cartao do mes, toque abre o historico.
@@ -1286,6 +1346,8 @@ fun IconeWhats() {
 @Composable
 fun TelaForm(
     dados: Dados,
+    topoPadding: Dp,
+    scrollState: androidx.compose.foundation.ScrollState,
     editando: Int,
     aoVoltar: () -> Unit,
     aoSalvar: (Aluno) -> Unit,
@@ -1310,9 +1372,10 @@ fun TelaForm(
         Modifier
             .fillMaxSize()
             .widthIn(max = 560.dp)
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .imePadding()
-            .padding(horizontal = 18.dp, vertical = 22.dp),
+            .padding(horizontal = 18.dp)
+            .padding(top = topoPadding + 22.dp, bottom = 22.dp),
     ) {
         TextoQualifica(
             if (editando >= 0) "Editar aluno" else "Novo aluno",
@@ -1480,7 +1543,12 @@ fun TelaForm(
 }
 
 @Composable
-fun TelaHistorico(dados: Dados, aoVoltar: () -> Unit) {
+fun TelaHistorico(
+    dados: Dados,
+    topoPadding: Dp,
+    listaState: androidx.compose.foundation.lazy.LazyListState,
+    aoVoltar: () -> Unit,
+) {
     var desloc by remember { mutableIntStateOf(0) }
     val mes = YearMonth.now().plusMonths(desloc.toLong())
     val chave = chaveMes(mes)
@@ -1492,7 +1560,8 @@ fun TelaHistorico(dados: Dados, aoVoltar: () -> Unit) {
         Modifier
             .fillMaxSize()
             .widthIn(max = 560.dp)
-            .padding(horizontal = 18.dp),
+            .padding(horizontal = 18.dp)
+            .padding(top = topoPadding),
     ) {
         TextoQualifica(
             "Pagamentos de " + nomeMes(mes),
@@ -1526,6 +1595,7 @@ fun TelaHistorico(dados: Dados, aoVoltar: () -> Unit) {
         }
         LazyColumn(
             Modifier.weight(1f),
+            state = listaState,
             contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 16.dp),
         ) {
             if (pagos.isEmpty()) {
@@ -1610,6 +1680,8 @@ fun BotaoSeta(texto: String, ativa: Boolean, aoClicar: () -> Unit) {
 @Composable
 fun TelaConfig(
     dados: Dados,
+    topoPadding: Dp,
+    scrollState: androidx.compose.foundation.ScrollState,
     aoVoltar: () -> Unit,
     aoSalvar: () -> Unit,
     aoAviso: (AvisoCartao) -> Unit,
@@ -1628,9 +1700,10 @@ fun TelaConfig(
         Modifier
             .fillMaxSize()
             .widthIn(max = 560.dp)
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .imePadding()
-            .padding(horizontal = 18.dp, vertical = 22.dp),
+            .padding(horizontal = 18.dp)
+            .padding(top = topoPadding + 22.dp, bottom = 22.dp),
     ) {
         TextoQualifica(
             "Mensalidade e mensagem",
