@@ -30,12 +30,8 @@ jobs:
           yes | "$SDKMANAGER" --licenses > /dev/null || true
           "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
 
-      - name: Preparar as logos originais
-        run: |
-          cd kotlin/app/src/main/res/drawable-nodpi
-          for f in *.png.b64; do base64 -d "$f" > "${f%.b64}"; done
-          ls -la
-
+      # Sem etapa de logos: o Gradle decodifica kotlin/assets-src/*.png.b64
+      # para uma pasta gerada antes de mesclar os recursos.
       - name: Rodar os testes
         working-directory: kotlin
         run: gradle :app:testDebugUnitTest --stacktrace
@@ -68,4 +64,3 @@ jobs:
         with:
           name: qualifica-kotlin-v2.0.0
           path: qualifica-v2.0.0.apk
-          
