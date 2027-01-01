@@ -102,3 +102,11 @@ Condição do Emerson: não deixar nada para trás.
 - [x] Valor "150.50" lê 150,50 e "1.500" continua milhar; mensagem com milhar formatado
 - [x] Arquivo de dados ilegível ganha cópia corrompida antes de qualquer gravação nova
 - [x] Reagendamento de avisos agrupado em 600 ms como no Cordova
+
+
+## Limites restantes corrigidos (2027-01-01, mesma 2.0.0)
+
+- [x] Bem-vindo expande a partir do botao Continuar, 620 ms, raio 12 para 0, texto aos 580 ms, fade de saida de 400 ms.
+- [x] Cabecalho fixo sobre a rolagem com desfoque de 20 dp e fundo a 72%, borda ao rolar, veu de reserva abaixo do Android 12.
+- [x] Inter embutida no APK pelo build, pesos 400 a 800, licenca OFL nos assets, offline desde a primeira abertura.
+- [x] Rascunho de cadastro e configuracoes preservado ao sair e voltar, sem gravar sozinho; salvar, excluir e importar limpa.
