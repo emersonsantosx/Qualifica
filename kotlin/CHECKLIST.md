@@ -146,3 +146,51 @@ Condição do Emerson: não deixar nada para trás.
   não é agendado quando cai no mês seguinte (vence dia 31, aviso dia 1),
   para não contradizer a tela do mês novo. Mudar o modelo de atraso
   entre meses é decisão de produto, não foi mudado.
+
+## Interface e integração (2027-01-01, mesma 2.0.0)
+
+- [x] Toque nao atravessa abertura, Bem-vindo, primeira vez nem o
+  cabecalho fixo fora dos botoes; camadas consomem o toque inteiro.
+- [x] Larguras de verdade: telas ate 560 dp, gaveta min(86%, 320 dp),
+  abertura min(78%, 300 dp), cartoes de aviso ate 560 dp e de nome
+  ate 480 dp (ordem dos modifiers corrigida).
+- [x] Rolagem de formulario, configuracoes e historico volta ao topo
+  ao trocar de tela, de aluno e de mes; borda do cabecalho so pela
+  tela atual, limiar de 8 dp e transicao de 250 ms como no antigo.
+- [x] Cascata dos cartoes limitada aos 8 primeiros visiveis; lista
+  longa e filtro nao deixam buraco esperando animacao.
+- [x] Desempenho: derivedStateOf para rolou e teclado, remember de
+  resumo, status, filtro, ordenacao e busca sem acento; exportar e
+  importar fora da thread principal.
+- [x] Insets: Voltar do historico, fim de formulario e configuracoes,
+  busca do inicio e botao + sobem com o teclado.
+- [x] Animacoes fieis: cartao de aviso e de nome fade com subida de
+  24 dp na entrada e na saida, hero e estatisticas subindo em
+  cascata, barra nascendo de 0, selo pop, chip com transicao de
+  220 ms, pressao encolhendo em todos os botoes sem ripple, botao +
+  girando 90 graus, isotipo da primeira vez surgindo, frase da
+  abertura com margem de 10 dp.
+- [x] Gaveta: exportar e importar nao fecham, como no antigo; veu
+  bloqueia o toque ate o fim da saida; sombras da gaveta, do cartao
+  de aviso e do botao +.
+- [x] Quadrados do Bem-vindo em porcentagem de largura e altura, com
+  posicao, tamanho, cor, atraso, duracao e giro aleatorios como no
+  antigo; continuar limpa o foco; campo de nome continua a esquerda.
+- [x] Cabecalho com altura constante com ou sem nome, selo sem
+  quebrar linha, colunas do hero sem cortar valor com milhar,
+  botoes em linha com a mesma altura.
+- [x] Seletor de primeiro vencimento abre rolado ate o mes
+  selecionado; menus com fundo branco.
+- [x] Voltar com debounce de 300 ms, dia 0 vira 10, salvar
+  configuracoes limpa o rascunho, backup sem nome oferece Definir
+  nome, toque na notificacao fecha gaveta, cartao de nome e aviso.
+- [x] Acessibilidade: semantica modal com titulo de painel, foco no
+  primeiro item e no botao principal, live region nos avisos,
+  botoes com descendentes mesclados, rotulos associados aos campos,
+  hero com anuncio conciso, alvos minimos de 48 dp sem mudar o
+  visual dos chips e botoes.
+- [x] Hipoteses seguras: trava contra toque duplo em salvar aluno,
+  excluir, continuar, exportar e importar; busca fixa ao rolar
+  preservando foco e teclado; rascunho nasce no toque que abre a
+  tela, sem efeito colateral na composicao; abertura com tempo
+  limite de 8 s se a migracao travar, sem gravar por cima.

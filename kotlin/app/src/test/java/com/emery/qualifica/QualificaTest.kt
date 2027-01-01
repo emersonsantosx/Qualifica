@@ -400,4 +400,24 @@ class QualificaTest {
         }
         assertTrue(estourou)
     }
+
+    @Test
+    fun cascataSoPrimeirosVisiveis() {
+        assertEquals(0, atrasoCascata(0))
+        assertEquals(60, atrasoCascata(1))
+        assertEquals(420, atrasoCascata(7))
+        // Lista longa ou filtro: sem espera, sem buraco.
+        assertEquals(-1, atrasoCascata(8))
+        assertEquals(-1, atrasoCascata(50))
+    }
+
+    @Test
+    fun diaZeroViraDez() {
+        assertEquals(10, diaSalvar("0"))
+        assertEquals(10, diaSalvar(""))
+        assertEquals(10, diaSalvar("abc"))
+        assertEquals(1, diaSalvar("1"))
+        assertEquals(31, diaSalvar("31"))
+        assertEquals(31, diaSalvar("99"))
+    }
 }
