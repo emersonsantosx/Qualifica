@@ -39,6 +39,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -87,6 +89,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -150,7 +153,10 @@ import java.text.Normalizer
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.random.Random
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // Identidade do Emerson: azul, azul-marinho, verde-azulado, branco e
 // cinza claro. Inter na interface; titulos no espirito Aptos com Inter de
@@ -354,6 +360,12 @@ fun AppQualifica(
     var revisaoPermissao by remember { mutableIntStateOf(0) }
     var rascunhoAluno by remember { mutableStateOf<RascunhoAluno?>(null) }
     var rascunhoConfig by remember { mutableStateOf<RascunhoConfig?>(null) }
+    val escopo = rememberCoroutineScope()
+    var salvandoAluno by remember { mutableStateOf(false) }
+    var exportando by remember { mutableStateOf(false) }
+    var importando by remember { mutableStateOf(false) }
+    var ultimoVoltar by remember { mutableStateOf(0L) }
+    var tempoEsgotadoAbertura by remember { mutableStateOf(false) }
     var buscaInicio by remember { mutableStateOf("") }
     var filtroInicio by remember { mutableStateOf("todos") }
     val listaInicioState = rememberLazyListState()
@@ -398,11 +410,42 @@ fun AppQualifica(
     )
     val foco = LocalFocusManager.current
     val densidade = LocalDensity.current
-    val tecladoAberto = WindowInsets.ime.getBottom(densidade) > 0
+    val tecladoAberto by remember(densidade) {
+        derivedStateOf { WindowInsets.ime.getBottom(densidade) > 0 }
+    }
 
     fun gravar(imediato: Boolean = false) {
         dados?.let { gravarDados(ctx, it, imediato) }
         versao++
+    }
+
+    // Rascunhos nascem no toque que abre a tela, nao como efeito
+    // colateral escrevendo estado durante a composicao.
+    fun prepararRascunhoAluno(indice: Int) {
+        if (rascunhoAluno?.editando == indice) return
+        val a = dados?.alunos?.getOrNull(indice)
+        rascunhoAluno = RascunhoAluno(
+            editando = indice,
+            nome = a?.nome ?: "",
+            resp = a?.resp ?: "",
+            whats = a?.whats ?: "",
+            curso = a?.curso ?: CURSO_BASICA,
+            dia = (a?.dia ?: 10).toString(),
+            inicio = a?.inicio?.ifEmpty { chaveMes(LocalDate.now()) }
+                ?: chaveMes(LocalDate.now()),
+        )
+    }
+
+    fun prepararRascunhoConfig() {
+        if (rascunhoConfig != null) return
+        val d = dados ?: return
+        rascunhoConfig = RascunhoConfig(
+            valorBasica = formatarValorCampo(d.valores[CURSO_BASICA] ?: 150.0),
+            valorAvancada = formatarValorCampo(d.valores[CURSO_AVANCADA] ?: 200.0),
+            msgAntes = d.msgAntes,
+            msgHoje = d.msgHoje,
+            msgDepois = d.msgDepois,
+        )
     }
 
     fun descartarAviso() {
@@ -429,6 +472,10 @@ fun AppQualifica(
             )
         } else {
             migrarDoCordova(ctx) { migrado, confirmado, descartados ->
+                // Se o tempo da abertura esgotou e a sessao ja comecou
+                // vazia, a resposta tardia nao sobrescreve o uso atual;
+                // a migracao nao foi encerrada e tenta na proxima vez.
+                if (tempoEsgotadoAbertura) return@migrarDoCordova
                 val d = migrado ?: Dados()
                 dados = d
                 // Se a leitura antiga falhou, nao grava vazio por cima
@@ -460,6 +507,21 @@ fun AppQualifica(
         delay(1400)
         aberturaPronta = true
     }
+    // Se a migracao travar e nunca responder, a abertura nao fica
+    // presa para sempre: entra vazio sem gravar por cima de nada e
+    // avisa o caminho do backup.
+    LaunchedEffect(Unit) {
+        delay(8000)
+        if (dados == null) {
+            tempoEsgotadoAbertura = true
+            dados = Dados()
+            aviso = AvisoCartao(
+                "Dados não encontrados",
+                "Não foi possível ler os dados salvos neste celular. " +
+                    "Se você tem um backup, importe pelo menu para recuperar os alunos.",
+            )
+        }
+    }
     LaunchedEffect(dados, aberturaPronta) {
         if (dados != null && aberturaPronta && !jaAvaliouPrimeiraVez) {
             jaAvaliouPrimeiraVez = true
@@ -480,9 +542,21 @@ fun AppQualifica(
     }
     LaunchedEffect(pedidoInicio) {
         if (pedidoInicio) {
+            // Toque na notificacao: volta ao inicio fechando gaveta,
+            // cartao de nome e aviso, sem marcar recusa de permissao.
             tela = Tela.INICIO
             menuAberto = false
+            editandoNome = false
+            aviso = null
             aoConsumirPedidoInicio()
+        }
+    }
+    // Trava do salvar aluno libera depois da transicao de tela, para
+    // o segundo toque no formulario saindo nao duplicar o cadastro.
+    LaunchedEffect(tela, salvandoAluno) {
+        if (tela == Tela.INICIO && salvandoAluno) {
+            delay(500)
+            salvandoAluno = false
         }
     }
     LaunchedEffect(aviso) {
@@ -614,43 +688,68 @@ fun AppQualifica(
     val importar = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        val texto = try {
-            ctx.contentResolver.openInputStream(uri)?.use { lerBackupLimitado(it) }
-        } catch (e: Exception) {
-            null
+        if (uri == null || importando) return@rememberLauncherForActivityResult
+        importando = true
+        // Leitura, interpretacao e gravacao fora da thread principal.
+        escopo.launch {
+            try {
+                val novo = withContext(Dispatchers.IO) {
+                    val texto = try {
+                        ctx.contentResolver.openInputStream(uri)
+                            ?.use { lerBackupLimitado(it) }
+                    } catch (e: Exception) {
+                        null
+                    }
+                    texto?.let { dadosDeJson(it) }
+                }
+                if (novo == null) {
+                    aviso = AvisoCartao(
+                        "Arquivo não reconhecido",
+                        "Esse arquivo não é um backup do Qualifica. Nada foi alterado.",
+                    )
+                    return@launch
+                }
+                try {
+                    // Grava antes de trocar a tela: se a gravacao falhar,
+                    // nada muda de verdade. A copia atual fica guardada.
+                    withContext(Dispatchers.IO) {
+                        guardarCopiaAntesImportar(ctx)
+                        gravarDados(ctx, novo, imediato = true)
+                        marcarMigracaoConcluida(ctx)
+                    }
+                } catch (e: Exception) {
+                    aviso = AvisoCartao(
+                        "Não foi possível importar",
+                        "Não foi possível gravar o backup neste celular. Nada foi alterado.",
+                    )
+                    return@launch
+                }
+                dados = novo
+                rascunhoAluno = null
+                rascunhoConfig = null
+                tela = Tela.INICIO
+                editando = -1
+                versao++
+                aviso = if (novo.nomeUsuario.isNullOrEmpty()) {
+                    // Backup sem nome: caminho direto para definir,
+                    // sem precisar adivinhar o toque no topo.
+                    AvisoCartao(
+                        "Backup importado",
+                        "Os alunos e configurações do arquivo já estão no aplicativo. " +
+                            "Falta só dizer como você se chama.",
+                        acao = "Definir nome",
+                        aoConfirmar = { editandoNome = true },
+                    )
+                } else {
+                    AvisoCartao(
+                        "Backup importado",
+                        "Os alunos e configurações do arquivo já estão no aplicativo.",
+                    )
+                }
+            } finally {
+                importando = false
+            }
         }
-        val novo = texto?.let { dadosDeJson(it) }
-        if (novo == null) {
-            aviso = AvisoCartao(
-                "Arquivo não reconhecido",
-                "Esse arquivo não é um backup do Qualifica. Nada foi alterado.",
-            )
-            return@rememberLauncherForActivityResult
-        }
-        try {
-            // Grava antes de trocar a tela: se a gravacao falhar, nada
-            // muda de verdade. A copia dos dados atuais fica guardada.
-            guardarCopiaAntesImportar(ctx)
-            gravarDados(ctx, novo, imediato = true)
-            marcarMigracaoConcluida(ctx)
-        } catch (e: Exception) {
-            aviso = AvisoCartao(
-                "Não foi possível importar",
-                "Não foi possível gravar o backup neste celular. Nada foi alterado.",
-            )
-            return@rememberLauncherForActivityResult
-        }
-        dados = novo
-        rascunhoAluno = null
-        rascunhoConfig = null
-        tela = Tela.INICIO
-        editando = -1
-        versao++
-        aviso = AvisoCartao(
-            "Backup importado",
-            "Os alunos e configurações do arquivo já estão no aplicativo.",
-        )
     }
 
     // Android 8 e 9 (API 26 a 28) gravam nos Downloads publicos so com
@@ -671,6 +770,7 @@ fun AppQualifica(
     }
 
     fun exportarBackup() {
+        if (exportando) return
         if (Build.VERSION.SDK_INT in 26..28 &&
             ContextCompat.checkSelfPermission(
                 ctx,
@@ -681,22 +781,30 @@ fun AppQualifica(
             return
         }
         val d = dados ?: return
-        val texto = dadosParaJson(d)
-        ultimoBackup = texto
-        try {
-            val uri = salvarNosDownloads(ctx, texto)
-            ultimoBackupUri = uri
-            aviso = AvisoCartao(
-                "Backup exportado",
-                "O arquivo qualifica-backup.json foi salvo nos Downloads do celular.",
-                compartilhar = true,
-                segundos = 3,
-            )
-        } catch (e: Exception) {
-            aviso = AvisoCartao(
-                "Não foi possível exportar",
-                "Tente de novo. Se continuar assim, avise o Emerson.",
-            )
+        exportando = true
+        // Serializar e gravar nos Downloads fora da thread principal.
+        escopo.launch {
+            try {
+                val (texto, uri) = withContext(Dispatchers.IO) {
+                    val json = dadosParaJson(d)
+                    json to salvarNosDownloads(ctx, json)
+                }
+                ultimoBackup = texto
+                ultimoBackupUri = uri
+                aviso = AvisoCartao(
+                    "Backup exportado",
+                    "O arquivo qualifica-backup.json foi salvo nos Downloads do celular.",
+                    compartilhar = true,
+                    segundos = 3,
+                )
+            } catch (e: Exception) {
+                aviso = AvisoCartao(
+                    "Não foi possível exportar",
+                    "Tente de novo. Se continuar assim, avise o Emerson.",
+                )
+            } finally {
+                exportando = false
+            }
         }
     }
 
@@ -731,6 +839,10 @@ fun AppQualifica(
     // Voltar do sistema igual ao Cordova: fecha aviso, cartao de nome e
     // menu; volta das telas para o inicio; no inicio nao fecha o app.
     BackHandler {
+        // Debounce de 300 ms igual ao voltarSistema do antigo.
+        val agora = System.currentTimeMillis()
+        if (agora - ultimoVoltar < 300) return@BackHandler
+        ultimoVoltar = agora
         when {
             aviso != null -> descartarAviso()
             editandoNome -> editandoNome = false
@@ -777,6 +889,7 @@ fun AppQualifica(
                         when (t) {
                             Tela.INICIO -> TelaInicio(
                                 dados = d,
+                                versao = versao,
                                 topoPadding = alturaTopo,
                                 busca = buscaInicio,
                                 aoBuscar = { buscaInicio = it },
@@ -806,6 +919,7 @@ fun AppQualifica(
                                     gravar(imediato = true)
                                 },
                                 aoEditar = { i ->
+                                    prepararRascunhoAluno(i)
                                     editando = i
                                     tela = Tela.FORM
                                 },
@@ -816,27 +930,20 @@ fun AppQualifica(
                                 scrollState = formScrollState,
                                 editando = editando,
                                 rascunho = rascunhoAluno
-                                    ?.takeIf { it.editando == editando }
-                                    ?: RascunhoAluno(
-                                        editando = editando,
-                                        nome = d.alunos.getOrNull(editando)?.nome ?: "",
-                                        resp = d.alunos.getOrNull(editando)?.resp ?: "",
-                                        whats = d.alunos.getOrNull(editando)?.whats ?: "",
-                                        curso = d.alunos.getOrNull(editando)?.curso
-                                            ?: CURSO_BASICA,
-                                        dia = (d.alunos.getOrNull(editando)?.dia ?: 10)
-                                            .toString(),
-                                        inicio = d.alunos.getOrNull(editando)?.inicio
-                                            ?.ifEmpty { chaveMes(LocalDate.now()) }
-                                            ?: chaveMes(LocalDate.now()),
-                                    ).also { rascunhoAluno = it },
+                                    ?.takeIf { it.editando == editando },
                                 aoVoltar = { tela = Tela.INICIO },
                                 aoSalvar = { aluno ->
-                                    if (editando >= 0) d.alunos[editando] = aluno
-                                    else d.alunos.add(aluno)
-                                    rascunhoAluno = null
-                                    gravar()
-                                    tela = Tela.INICIO
+                                    if (!salvandoAluno) {
+                                        salvandoAluno = true
+                                        if (editando >= 0) {
+                                            d.alunos[editando] = aluno
+                                        } else {
+                                            d.alunos.add(aluno)
+                                        }
+                                        rascunhoAluno = null
+                                        gravar()
+                                        tela = Tela.INICIO
+                                    }
                                 },
                                 aoExcluir = {
                                     val nome = d.alunos[editando].nome
@@ -846,11 +953,14 @@ fun AppQualifica(
                                             "pagamentos serão apagados.",
                                         acao = "Excluir",
                                         aoConfirmar = {
-                                            d.alunos.removeAt(editando)
-                                            rascunhoAluno = null
-                                            editando = -1
-                                            gravar(imediato = true)
-                                            tela = Tela.INICIO
+                                            if (!salvandoAluno && editando >= 0) {
+                                                salvandoAluno = true
+                                                d.alunos.removeAt(editando)
+                                                rascunhoAluno = null
+                                                editando = -1
+                                                gravar(imediato = true)
+                                                tela = Tela.INICIO
+                                            }
                                         },
                                     )
                                 },
@@ -858,6 +968,7 @@ fun AppQualifica(
                             )
                             Tela.HISTORICO -> TelaHistorico(
                                 dados = d,
+                                versao = versao,
                                 topoPadding = alturaTopo,
                                 listaState = historicoState,
                                 aoVoltar = { tela = Tela.INICIO },
@@ -866,19 +977,16 @@ fun AppQualifica(
                                 dados = d,
                                 topoPadding = alturaTopo,
                                 scrollState = configScrollState,
-                                rascunho = rascunhoConfig ?: RascunhoConfig(
-                                    valorBasica = formatarValorCampo(
-                                        d.valores[CURSO_BASICA] ?: 150.0,
-                                    ),
-                                    valorAvancada = formatarValorCampo(
-                                        d.valores[CURSO_AVANCADA] ?: 200.0,
-                                    ),
-                                    msgAntes = d.msgAntes,
-                                    msgHoje = d.msgHoje,
-                                    msgDepois = d.msgDepois,
-                                ).also { rascunhoConfig = it },
+                                rascunho = rascunhoConfig,
                                 aoVoltar = { tela = Tela.INICIO },
-                                aoSalvar = { gravar() },
+                                aoSalvar = {
+                                    gravar()
+                                    // Salvar limpa o rascunho: o novo nasce
+                                    // igual ao gravado e edicoes seguintes
+                                    // continuam preservadas ao sair.
+                                    rascunhoConfig = null
+                                    prepararRascunhoConfig()
+                                },
                                 aoAviso = { aviso = it },
                             )
                         }
@@ -940,6 +1048,7 @@ fun AppQualifica(
             }
             if (tela == Tela.INICIO) {
                 BotaoNovo(Modifier.align(Alignment.BottomEnd)) {
+                    prepararRascunhoAluno(-1)
                     editando = -1
                     tela = Tela.FORM
                 }
@@ -948,6 +1057,7 @@ fun AppQualifica(
                 aberta = menuAberto,
                 aoFechar = { menuAberto = false },
                 aoConfig = {
+                    prepararRascunhoConfig()
                     menuAberto = false
                     tela = Tela.CONFIG
                 },
@@ -987,6 +1097,7 @@ fun AppQualifica(
                 PrimeiraVez(
                     expandindo = bemVindo != null,
                     aoContinuar = { nome, origem, tamanho ->
+                        if (bemVindo != null) return@PrimeiraVez
                         d.nomeUsuario = nome
                         gravar()
                         origemBemVindo = origem
@@ -1484,13 +1595,23 @@ fun Campo(
     )
 }
 
+val RegexSemAcento = Regex("\\p{Mn}+")
+
 fun semAcento(texto: String): String =
     Normalizer.normalize(texto.lowercase(), Normalizer.Form.NFD)
-        .replace(Regex("\\p{Mn}+"), "")
+        .replace(RegexSemAcento, "")
 
+// Dia digitado: vazio ou 0 vira 10, como o Number(...) || 10 antigo.
+fun diaSalvar(texto: String): Int {
+    val dia = texto.toIntOrNull() ?: 10
+    return if (dia == 0) 10 else dia.coerceIn(1, 31)
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TelaInicio(
     dados: Dados,
+    versao: Int = 0,
     topoPadding: Dp,
     busca: String,
     aoBuscar: (String) -> Unit,
@@ -1504,20 +1625,26 @@ fun TelaInicio(
     aoEditar: (Int) -> Unit,
 ) {
     val hoje = LocalDate.now()
-    val resumo = resumoMes(dados, hoje)
-    val ordem = mapOf(
-        TipoStatus.ATRASO to 0,
-        TipoStatus.AVISO to 1,
-        TipoStatus.FUTURO to 2,
-        TipoStatus.OK to 3,
-    )
-    val lista = dados.alunos.mapIndexed { i, a -> Triple(a, i, status(a, hoje)) }
-        .filter { (a, _, s) ->
-            (filtro == "todos" || filtro == s.tipo.name.lowercase()) &&
+    // Resumo, status, filtro, ordenacao e busca sem acento so
+    // recalculam quando dados, busca ou filtro mudam, nao a cada
+    // recomposicao ou rolagem.
+    val resumo = remember(dados, versao, hoje) { resumoMes(dados, hoje) }
+    val buscaLimpa = remember(busca) { semAcento(busca) }
+    val lista = remember(dados, versao, hoje, filtro, buscaLimpa) {
+        val ordem = mapOf(
+            TipoStatus.ATRASO to 0,
+            TipoStatus.AVISO to 1,
+            TipoStatus.FUTURO to 2,
+            TipoStatus.OK to 3,
+        )
+        dados.alunos.mapIndexed { i, a ->
+            Triple(a, i, status(a, hoje)) to
                 semAcento(a.nome + " " + a.resp + " " + a.curso)
-                    .contains(semAcento(busca))
-        }
-        .sortedBy { ordem[it.third.tipo] }
+        }.filter { (item, textoBusca) ->
+            (filtro == "todos" || filtro == item.third.tipo.name.lowercase()) &&
+                textoBusca.contains(buscaLimpa)
+        }.map { it.first }.sortedBy { ordem[it.third.tipo] }
+    }
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
     LazyColumn(
@@ -1631,33 +1758,44 @@ fun TelaInicio(
                 }
             }
             Row(
-                Modifier.padding(top = 14.dp, bottom = 20.dp),
+                Modifier.padding(top = 14.dp, bottom = 14.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Stat(resumo.atrasados, "Atrasados", Color(0xFFDC2626), Modifier.weight(1f), 0)
                 Stat(resumo.vencemEm3Dias, "Vencem em até 3 dias", Color(0xFFD97706), Modifier.weight(1f), 70)
                 Stat(resumo.pagos, "Pagos no mês", Color(0xFF0D9488), Modifier.weight(1f), 140)
             }
-            OutlinedTextField(
-                value = busca,
-                onValueChange = aoBuscar,
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { TextoQualifica("Buscar aluno", 16, cor = Color(0xFF94A3B8)) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.Words,
-                    imeAction = ImeAction.Done,
-                ),
-                shape = RoundedCornerShape(16.dp),
-                textStyle = TextStyle(fontFamily = FonteInter, fontSize = 16.sp, color = Marinho, textAlign = TextAlign.Start),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = Azul,
-                    unfocusedBorderColor = Color(0xFFE2E8F0),
-                    focusedContainerColor = Color.White,
-                    unfocusedContainerColor = Color.White,
-                    cursorColor = Azul,
-                ),
-            )
+        }
+        // Busca fixa ao rolar: o campo nao sai da composicao e o foco
+        // e o teclado sobrevivem a rolagem da lista.
+        stickyHeader {
+            Box(
+                Modifier.fillMaxWidth().background(Fundo)
+                    .padding(vertical = 6.dp),
+            ) {
+                OutlinedTextField(
+                    value = busca,
+                    onValueChange = aoBuscar,
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { TextoQualifica("Buscar aluno", 16, cor = Color(0xFF94A3B8)) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Words,
+                        imeAction = ImeAction.Done,
+                    ),
+                    shape = RoundedCornerShape(16.dp),
+                    textStyle = TextStyle(fontFamily = FonteInter, fontSize = 16.sp, color = Marinho, textAlign = TextAlign.Start),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Azul,
+                        unfocusedBorderColor = Color(0xFFE2E8F0),
+                        focusedContainerColor = Color.White,
+                        unfocusedContainerColor = Color.White,
+                        cursorColor = Azul,
+                    ),
+                )
+            }
+        }
+        item {
             Row(
                 Modifier
                     .padding(top = 8.dp, bottom = 10.dp)
@@ -1926,7 +2064,7 @@ fun TelaForm(
     topoPadding: Dp,
     scrollState: androidx.compose.foundation.ScrollState,
     editando: Int,
-    rascunho: RascunhoAluno,
+    rascunho: RascunhoAluno?,
     aoVoltar: () -> Unit,
     aoSalvar: (Aluno) -> Unit,
     aoExcluir: () -> Unit,
@@ -1934,13 +2072,26 @@ fun TelaForm(
 ) {
     val existente = dados.alunos.getOrNull(editando)
     // Campos ligados ao rascunho guardado fora da tela: sair e voltar
-    // mantem o digitado, sem gravar sozinho.
-    var nome by rascunho::nome
-    var resp by rascunho::resp
-    var whats by rascunho::whats
-    var curso by rascunho::curso
-    var dia by rascunho::dia
-    var inicio by rascunho::inicio
+    // mantem o digitado, sem gravar sozinho. Reserva local so se o
+    // toque que abriu a tela nao preparou o rascunho.
+    val rascunhoEfetivo = rascunho ?: remember(editando) {
+        RascunhoAluno(
+            editando = editando,
+            nome = existente?.nome ?: "",
+            resp = existente?.resp ?: "",
+            whats = existente?.whats ?: "",
+            curso = existente?.curso ?: CURSO_BASICA,
+            dia = (existente?.dia ?: 10).toString(),
+            inicio = existente?.inicio?.ifEmpty { chaveMes(LocalDate.now()) }
+                ?: chaveMes(LocalDate.now()),
+        )
+    }
+    var nome by rascunhoEfetivo::nome
+    var resp by rascunhoEfetivo::resp
+    var whats by rascunhoEfetivo::whats
+    var curso by rascunhoEfetivo::curso
+    var dia by rascunhoEfetivo::dia
+    var inicio by rascunhoEfetivo::inicio
     var cursoAberto by remember { mutableStateOf(false) }
     var inicioAberto by remember { mutableStateOf(false) }
 
@@ -1986,7 +2137,11 @@ fun TelaForm(
                     TextoQualifica("▾", 16, cor = CinzaTexto)
                 }
             }
-            DropdownMenu(expanded = cursoAberto, onDismissRequest = { cursoAberto = false }) {
+            DropdownMenu(
+                expanded = cursoAberto,
+                onDismissRequest = { cursoAberto = false },
+                containerColor = Color.White,
+            ) {
                 (if (curso in CURSOS) CURSOS else listOf(curso) + CURSOS).forEach { c ->
                     DropdownMenuItem(
                         text = {
@@ -2012,6 +2167,23 @@ fun TelaForm(
             KeyboardType.Number,
         )
         TextoQualifica("Primeiro vencimento", 13, FontWeight.Bold, Color(0xFF334155))
+        val mesesInicio = remember(inicio) {
+            val base = YearMonth.now().minusMonths(12)
+            val lista = (0..24).map { base.plusMonths(it.toLong()) }
+            val selecionado = runCatching { YearMonth.parse(inicio) }.getOrNull()
+            if (selecionado != null && selecionado !in lista) {
+                (lista + selecionado).sorted()
+            } else {
+                lista
+            }
+        }
+        // Menu abre ja rolado ate o mes selecionado, com um de contexto.
+        val densidadeMes = LocalDensity.current
+        val estadoMeses = remember(inicio, mesesInicio) {
+            val indice = mesesInicio.indexOfFirst { chaveMes(it) == inicio }
+            val alturaItemPx = with(densidadeMes) { 48.dp.roundToPx() }
+            ScrollState(initial = (indice - 1).coerceAtLeast(0) * alturaItemPx)
+        }
         Box(Modifier.padding(top = 6.dp, bottom = 4.dp)) {
             val mesInicio = runCatching { YearMonth.parse(inicio) }.getOrNull()
             Box(
@@ -2035,18 +2207,13 @@ fun TelaForm(
                     TextoQualifica("▾", 16, cor = CinzaTexto)
                 }
             }
-            DropdownMenu(expanded = inicioAberto, onDismissRequest = { inicioAberto = false }) {
-                val base = YearMonth.now().minusMonths(12)
-                val meses = (0..24).map { base.plusMonths(it.toLong()) }
-                    .let { lista ->
-                        val selecionado = runCatching { YearMonth.parse(inicio) }.getOrNull()
-                        if (selecionado != null && selecionado !in lista) {
-                            (lista + selecionado).sorted()
-                        } else {
-                            lista
-                        }
-                    }
-                for (mes in meses) {
+            DropdownMenu(
+                expanded = inicioAberto,
+                onDismissRequest = { inicioAberto = false },
+                scrollState = estadoMeses,
+                containerColor = Color.White,
+            ) {
+                for (mes in mesesInicio) {
                     DropdownMenuItem(
                         text = {
                             TextoQualifica(
@@ -2089,7 +2256,7 @@ fun TelaForm(
                     resp = resp.trim(),
                     whats = whats.trim(),
                     curso = curso,
-                    dia = (dia.toIntOrNull() ?: 10).coerceIn(1, 31),
+                    dia = diaSalvar(dia),
                     inicio = inicio.ifEmpty { chaveMes(LocalDate.now()) },
                     pagos = existente?.pagos ?: mutableMapOf(),
                 )
@@ -2123,6 +2290,7 @@ fun TelaForm(
 @Composable
 fun TelaHistorico(
     dados: Dados,
+    versao: Int = 0,
     topoPadding: Dp,
     listaState: androidx.compose.foundation.lazy.LazyListState,
     aoVoltar: () -> Unit,
@@ -2130,9 +2298,20 @@ fun TelaHistorico(
     var desloc by remember { mutableIntStateOf(0) }
     val mes = YearMonth.now().plusMonths(desloc.toLong())
     val chave = chaveMes(mes)
-    val pagos = dados.alunos.filter { pagoNoMes(it, chave) }
-        .sortedByDescending { it.pagos[chave] }
-    val total = pagos.sumOf { valorDoAluno(dados, it) }
+    val pagos = remember(dados, versao, chave) {
+        dados.alunos.filter { pagoNoMes(it, chave) }
+            .sortedByDescending { it.pagos[chave] }
+            .map { a ->
+                val pagoEm = runCatching {
+                    Instant.parse(a.pagos[chave])
+                        .atZone(java.time.ZoneId.systemDefault())
+                        .toLocalDate()
+                        .format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+                }.getOrDefault("")
+                Triple(a, valorDoAluno(dados, a), pagoEm)
+            }
+    }
+    val total = remember(pagos) { pagos.sumOf { it.second } }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
     LaunchedEffect(desloc) { listaState.scrollToItem(0) }
     Column(
@@ -2189,7 +2368,7 @@ fun TelaHistorico(
                     )
                 }
             }
-            itemsIndexed(pagos) { _, a ->
+            itemsIndexed(pagos, key = { indice, item -> indice to item.first.nome }) { _, (a, valor, pagoEm) ->
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -2210,12 +2389,6 @@ fun TelaHistorico(
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         TextoQualifica(a.nome, 16, FontWeight.Bold, maxLinhas = 1)
-                        val pagoEm = runCatching {
-                            Instant.parse(a.pagos[chave])
-                                .atZone(java.time.ZoneId.systemDefault())
-                                .toLocalDate()
-                                .format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
-                        }.getOrDefault("")
                         TextoQualifica(
                             a.curso + " · pago em " + pagoEm,
                             12,
@@ -2224,7 +2397,7 @@ fun TelaHistorico(
                         )
                     }
                     TextoQualifica(
-                        fmtValor(valorDoAluno(dados, a)),
+                        fmtValor(valor),
                         16,
                         FontWeight.ExtraBold,
                         Color(0xFF0D9488),
@@ -2262,16 +2435,26 @@ fun TelaConfig(
     dados: Dados,
     topoPadding: Dp,
     scrollState: androidx.compose.foundation.ScrollState,
-    rascunho: RascunhoConfig,
+    rascunho: RascunhoConfig?,
     aoVoltar: () -> Unit,
     aoSalvar: () -> Unit,
     aoAviso: (AvisoCartao) -> Unit,
 ) {
-    var valorBasica by rascunho::valorBasica
-    var valorAvancada by rascunho::valorAvancada
-    var msgAntes by rascunho::msgAntes
-    var msgHoje by rascunho::msgHoje
-    var msgDepois by rascunho::msgDepois
+    val rascunhoEfetivo = rascunho ?: remember {
+        RascunhoConfig(
+            valorBasica = formatarValorCampo(dados.valores[CURSO_BASICA] ?: 150.0),
+            valorAvancada = formatarValorCampo(dados.valores[CURSO_AVANCADA] ?: 200.0),
+            msgAntes = dados.msgAntes,
+            msgHoje = dados.msgHoje,
+            msgDepois = dados.msgDepois,
+        )
+    }
+    var valorBasica by rascunhoEfetivo::valorBasica
+    var valorAvancada by rascunhoEfetivo::valorAvancada
+    var msgAntes by rascunhoEfetivo::msgAntes
+    var msgHoje by rascunhoEfetivo::msgHoje
+    var msgDepois by rascunhoEfetivo::msgDepois
+    var ultimoSalvarConfig by remember { mutableStateOf(0L) }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
     Column(
         Modifier
@@ -2319,6 +2502,11 @@ fun TelaConfig(
                 aoVoltar()
             }
             BotaoQualifica("Salvar", Azul, modifier = Modifier.weight(2f).fillMaxHeight()) {
+                val agoraSalvar = System.currentTimeMillis()
+                if (agoraSalvar - ultimoSalvarConfig < 600) {
+                    return@BotaoQualifica
+                }
+                ultimoSalvarConfig = agoraSalvar
                 dados.valores[CURSO_BASICA] =
                     parseValor(valorBasica).takeIf { it > 0 }
                         ?: dados.valores[CURSO_BASICA] ?: 150.0
