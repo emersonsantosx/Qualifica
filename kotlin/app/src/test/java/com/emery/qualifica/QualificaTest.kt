@@ -28,7 +28,7 @@ class QualificaTest {
         assertEquals("VENCE DIA 20", status(aluno(20), hoje).texto)
         assertEquals(
             "PAGO",
-            status(aluno(5, pagos = mutableMapOf("2027-01" to "x")), hoje).texto,
+            status(aluno(5, pagos = mutableMapOf("2027-01" to "2027-01-05T12:00:00Z")), hoje).texto,
         )
     }
 
@@ -124,7 +124,7 @@ class QualificaTest {
         assertEquals(LocalDateTime.of(2027, 1, 10, 6, 0), janeiro[1].quando)
         assertEquals(LocalDateTime.of(2027, 1, 11, 6, 0), janeiro[2].quando)
         // Pago cancela os avisos do mes.
-        d.alunos[0].pagos["2027-01"] = "x"
+        d.alunos[0].pagos["2027-01"] = "2027-01-05T12:00:00Z"
         assertTrue(
             avisosPara(d, LocalDateTime.of(2027, 1, 1, 0, 0))
                 .none { it.quando.monthValue == 1 },
@@ -141,7 +141,7 @@ class QualificaTest {
     @Test
     fun resumoDoMes() {
         val d = Dados()
-        d.alunos.add(aluno(5, pagos = mutableMapOf("2027-01" to "x", "2026-12" to "y")))
+        d.alunos.add(aluno(5, pagos = mutableMapOf("2027-01" to "2027-01-05T12:00:00Z", "2026-12" to "2026-12-05T12:00:00Z")))
         d.alunos.add(aluno(20))
         d.alunos.add(aluno(10, inicio = "2027-02"))
         val r = resumoMes(d, LocalDate.of(2027, 1, 7))
@@ -186,7 +186,7 @@ class QualificaTest {
                 .any { it.quando.monthValue == 1 },
         )
         val lido = dadosDeJson(
-            """{"alunos":[{"nome":"Ana","whats":"91999999999","dia":5,"pagos":{"2027-01":"","mes-torto":"x"}}]}""",
+            """{"alunos":[{"nome":"Ana","whats":"91999999999","dia":5,"pagos":{"2027-01":"","mes-torto":"2027-01-05T12:00:00Z"}}]}""",
         )!!
         assertTrue(lido.alunos[0].pagos.isEmpty())
     }
@@ -261,5 +261,91 @@ class QualificaTest {
         config.valorBasica = "175"
         assertEquals("mensagem nova", config.msgAntes)
         assertEquals("175", config.valorBasica)
+    }
+
+    @Test
+    fun valorZeroCaiParaOutroCursoOuPadrao() {
+        val d = dadosDeJson(
+            """{"valores":{"Informática Básica":0,"Informática Básica e Avançada":220},"alunos":[]}""",
+        )!!
+        assertEquals(220.0, d.valores[CURSO_BASICA]!!, 0.001)
+        val e = dadosDeJson(
+            """{"valores":{"Informática Básica":0,"Informática Básica e Avançada":0},"alunos":[]}""",
+        )!!
+        assertEquals(150.0, e.valores[CURSO_BASICA]!!, 0.001)
+        assertEquals(200.0, e.valores[CURSO_AVANCADA]!!, 0.001)
+    }
+
+    @Test
+    fun mensagemVaziaViraPadraoERespAparado() {
+        val d = dadosDeJson(
+            """{"msgs":{"antes":"","hoje":"  ","depois":"oi"},"alunos":[{"nome":" Ana ","resp":" Maria ","whats":" 91999999999 ","dia":5}]}""",
+        )!!
+        assertEquals(MSG_ANTES_PADRAO, d.msgAntes)
+        assertEquals(MSG_HOJE_PADRAO, d.msgHoje)
+        assertEquals("oi", d.msgDepois)
+        assertEquals("Ana", d.alunos[0].nome)
+        assertEquals("Maria", d.alunos[0].resp)
+    }
+
+    @Test
+    fun pagoSoComInstanteValido() {
+        val a = aluno(5, pagos = mutableMapOf("2027-01" to "ontem"))
+        assertEquals("2 DIAS DE ATRASO", status(a, LocalDate.of(2027, 1, 7)).texto)
+        val lido = dadosDeJson(
+            """{"alunos":[{"nome":"Ana","whats":"91999999999","dia":5,"pagos":{"2027-01":"ontem","2026-12":"2026-12-05T12:00:00.000Z"}}]}""",
+        )!!
+        assertEquals(setOf("2026-12"), lido.alunos[0].pagos.keys)
+    }
+
+    @Test
+    fun migracaoToleranteNaoBloqueiaTodos() {
+        val r = dadosDeJsonTolerante(
+            """{"valores":{"Informática Básica":0},"msgs":{"antes":""},"alunos":[""" +
+                """{"nome":" Ana ","resp":" Maria ","whats":"91999999999","dia":40,"inicio":"torto","pagos":{"2027-01":"lixo"}},""" +
+                """{"nome":"","whats":"91999999999"},""" +
+                """{"nome":"Bia","whats":"123"},""" +
+                """{"nome":"Caio","whats":"91988888888","dia":"abc","inicio":"2027-03"}]}""",
+        )!!
+        assertEquals(2, r.dados.alunos.size)
+        assertEquals(2, r.descartados)
+        assertEquals("Ana", r.dados.alunos[0].nome)
+        assertEquals(31, r.dados.alunos[0].dia)
+        assertEquals("", r.dados.alunos[0].inicio)
+        assertTrue(r.dados.alunos[0].pagos.isEmpty())
+        assertEquals(10, r.dados.alunos[1].dia)
+        assertEquals("2027-03", r.dados.alunos[1].inicio)
+        assertEquals(150.0, r.dados.valores[CURSO_BASICA]!!, 0.001)
+        assertEquals(MSG_ANTES_PADRAO, r.dados.msgAntes)
+        // Estrutura basica ausente continua sem migrar.
+        assertNull(dadosDeJsonTolerante("""{"outra":1}"""))
+        assertNull(dadosDeJsonTolerante("nao e json"))
+    }
+
+    @Test
+    fun venceDiaLimitadoAoMesCurto() {
+        assertEquals(
+            "VENCE DIA 28",
+            status(aluno(31), LocalDate.of(2027, 2, 10)).texto,
+        )
+    }
+
+    @Test
+    fun whats0055ETetoDeDigitos() {
+        assertEquals("5591999999999", numeroWhats("0055 91 99999-9999"))
+        assertEquals("5591999999999", numeroWhats("1234565591999999999"))
+        assertEquals(150.0, parseValor("R$ 150,00"), 0.001)
+        assertEquals(1500.0, parseValor("r$1.500,00"), 0.001)
+    }
+
+    @Test
+    fun alunoQueNaoComecouNaoEntraNoResumo() {
+        val a = aluno(10, inicio = "2027-02")
+        assertTrue(naoComecou(a, LocalDate.of(2027, 1, 20)))
+        val d = Dados()
+        d.alunos.add(a)
+        val r = resumoMes(d, LocalDate.of(2027, 1, 20))
+        assertEquals(0, r.ativos)
+        assertEquals(0.0, r.recebido, 0.001)
     }
 }
