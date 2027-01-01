@@ -52,6 +52,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -130,6 +131,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.paneTitle
@@ -318,10 +320,12 @@ fun Modifier.subirAoEntrar(
     LaunchedEffect(chave) {
         if (!jaViu) {
             if (atrasoMs > 0) delay(atrasoMs.toLong())
+            // Registra ao iniciar: rolar para longe no meio e voltar
+            // nao repete a subida.
+            if (chave != null) jaEntrouNaSessao.add(chave)
             val curva = CubicBezierEasing(0.2f, 0.8f, 0.3f, 1f)
             launch { alfa.animateTo(1f, tween(duracaoMs, easing = curva)) }
             sobe.animateTo(0f, tween(duracaoMs, easing = curva))
-            if (chave != null) jaEntrouNaSessao.add(chave)
         }
     }
     // Estado lido na fase de desenho: a cascata nao recompoe o
@@ -484,6 +488,20 @@ fun AppQualifica(
     var avisoId by remember { mutableIntStateOf(0) }
     var avisoEmSaida by remember { mutableStateOf(false) }
     var nomeAberturaId by remember { mutableIntStateOf(0) }
+    // Transicao de tela bloqueia toque/foco/TalkBack das duas telas
+    // por 350 ms: toque duplo em Voltar nao cai em Recebi da tela
+    // que entra, nem Salvar da que sai alcanca o teclado.
+    var transicaoTela by remember { mutableStateOf(false) }
+    var primeiraTela by remember { mutableStateOf(true) }
+    LaunchedEffect(tela) {
+        if (primeiraTela) {
+            primeiraTela = false
+        } else {
+            transicaoTela = true
+            delay(350)
+            transicaoTela = false
+        }
+    }
     // Identidade de cada abertura de tela: reabrir durante a saida
     // da transicao nao reaproveita a composicao anterior (o
     // formulario congelado de um aluno nao pode virar o de outro).
@@ -1362,7 +1380,6 @@ fun AppQualifica(
                     "Backup exportado",
                     "O arquivo qualifica-backup.json foi salvo nos Downloads do celular.",
                     compartilhar = true,
-                    segundos = 3,
                 ))
             } catch (e: Exception) {
                 mostrarAviso(AvisoCartao(
@@ -1424,7 +1441,7 @@ fun AppQualifica(
         }
     }
 
-    val fundoIsolado = aviso != null || avisoEmSaida || editandoNome ||
+    val fundoIsolado = transicaoTela || aviso != null || avisoEmSaida || editandoNome ||
         nomeEmSaida || menuAberto || menuEmSaida || primeiraVez ||
         bemVindo != null || abertura
     Box(Modifier.fillMaxSize().background(Fundo)) {
@@ -1693,7 +1710,11 @@ fun AppQualifica(
             }
             if (tela == Tela.INICIO) {
                 BotaoNovo(
-                    Modifier.align(Alignment.BottomEnd)
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .widthIn(max = 560.dp)
+                        .fillMaxWidth()
+                        .wrapContentWidth(Alignment.End)
                         // Depois da lista na leitura, como esta no
                         // pe da tela, e nao logo depois do cabecalho.
                         .semantics {
@@ -2154,7 +2175,7 @@ fun BotaoQualifica(
                 if (focado && habilitado) {
                     val larguraAnel = 2.dp.toPx()
                     drawRoundRect(
-                        color = Azul,
+                        color = if (fundo == Azul) Color.White else Azul,
                         topLeft = Offset(larguraAnel / 2, larguraAnel / 2),
                         size = androidx.compose.ui.geometry.Size(
                             size.width - larguraAnel,
@@ -2427,6 +2448,7 @@ fun Campo(
     // Teto igual ao da leitura dos dados: digitar alem dele gravaria
     // um arquivo que a proxima abertura recusaria.
     maxCaracteres: Int = Int.MAX_VALUE,
+    proximoCampo: Boolean = false,
 ) {
     val focoLocal = LocalFocusManager.current
     // Rotulo associado ao campo: TalkBack le rotulo e valor juntos,
@@ -2445,7 +2467,7 @@ fun Campo(
             .then(if (foco != null) Modifier.focusRequester(foco) else Modifier),
         placeholder = {
             if (placeholder.isNotEmpty()) {
-                TextoQualifica(placeholder, 16, cor = Color(0xFF94A3B8))
+                TextoQualifica(placeholder, 16, cor = CinzaTexto)
             }
         },
         singleLine = linhas == 1,
@@ -2453,13 +2475,26 @@ fun Campo(
             keyboardType = teclado,
             capitalization = when {
                 linhas > 1 -> KeyboardCapitalization.Sentences
-                teclado == KeyboardType.Text -> KeyboardCapitalization.Words
+                teclado == KeyboardType.Text ->
+                    KeyboardCapitalization.Sentences
                 else -> KeyboardCapitalization.None
             },
-            imeAction = if (linhas == 1) ImeAction.Done else ImeAction.Default,
+            // Nome de aluno nao e palavra de dicionario: autocorrecao
+            // trocava cadastro em silencio.
+            autoCorrectEnabled = linhas > 1,
+            imeAction = when {
+                linhas > 1 -> ImeAction.Default
+                proximoCampo -> ImeAction.Next
+                else -> ImeAction.Done
+            },
         ),
         keyboardActions = KeyboardActions(
             onDone = { focoLocal.clearFocus() },
+            onNext = {
+                focoLocal.moveFocus(
+                    androidx.compose.ui.focus.FocusDirection.Down,
+                )
+            },
         ),
         minLines = linhas,
         maxLines = if (linhas > 1) linhas else 1,
@@ -2735,7 +2770,7 @@ fun TelaInicio(
                     onValueChange = { aoBuscar(it.take(MAX_NOME)) },
                     modifier = Modifier.fillMaxWidth()
                         .semantics { contentDescription = "Buscar aluno" },
-                    placeholder = { TextoQualifica("Buscar aluno", 16, cor = Color(0xFF94A3B8)) },
+                    placeholder = { TextoQualifica("Buscar aluno", 16, cor = CinzaTexto) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(
                         capitalization = KeyboardCapitalization.Words,
@@ -2784,13 +2819,14 @@ fun TelaInicio(
                         else -> "Nenhum aluno aqui ainda."
                     },
                     14,
-                    cor = Color(0xFF94A3B8),
+                    cor = CinzaTexto,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp, horizontal = 10.dp),
                     alinhamento = TextAlign.Center,
                 )
             }
         }
         itemsIndexed(lista, key = { _, item -> item.second }) { idx, (a, i, s) ->
+            Box(Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)) {
             CartaoAluno(
                 aluno = a,
                 status = s,
@@ -2801,6 +2837,7 @@ fun TelaInicio(
                 aoDesfazer = { aoDesfazer(a) },
                 aoEditar = { aoEditar(i) },
             )
+            }
         }
     }
     }
@@ -3072,7 +3109,7 @@ fun Selo(status: Status, chaveSessao: String = "") {
         TextoQualifica(
             status.texto, 10.5, FontWeight.ExtraBold, cor,
             espacamento = 0.21f,
-            maxLinhas = 1, semCorte = true,
+            maxLinhas = 2,
         )
     }
 }
@@ -3188,16 +3225,19 @@ fun TelaForm(
             if (editandoCongelado >= 0) "Editar aluno" else "Novo aluno",
             19,
             FontWeight.ExtraBold,
-            modifier = Modifier.padding(bottom = 18.dp),
+            modifier = Modifier.padding(bottom = 18.dp)
+                .semantics { heading() },
             espacamento = -0.38f,
         )
         Campo(
             "Nome do aluno", nome, { nome = it },
             maxCaracteres = MAX_NOME,
+            proximoCampo = true,
         )
         Campo(
             "Responsável (se houver)", resp, { resp = it },
             maxCaracteres = MAX_NOME,
+            proximoCampo = true,
         )
         Campo(
             "WhatsApp com DDD",
@@ -3206,6 +3246,7 @@ fun TelaForm(
             KeyboardType.Phone,
             "(91) 99999-9999",
             maxCaracteres = 32,
+            proximoCampo = true,
         )
         // Rotulo ja vai na descricao do botao: sem parada duplicada
         // no TalkBack, igual aos rotulos dos campos.
@@ -3372,7 +3413,7 @@ fun TelaForm(
             "Mês em que a primeira mensalidade vence. Se o aluno entrou perto " +
                 "do dia escolhido, deixe para o mês seguinte.",
             12.5,
-            cor = Color(0xFF94A3B8),
+            cor = CinzaTexto,
             modifier = Modifier.padding(top = 8.dp),
         )
         Row(
@@ -3397,11 +3438,23 @@ fun TelaForm(
                 // digito a mais aqui gravava um aluno que a proxima
                 // abertura e o backup importado recusariam, e o
                 // WhatsApp abriria sem numero.
-                if (aluno.nome.isEmpty() || !whatsValido(aluno.whats)) {
+                if (aluno.nome.isEmpty() || !whatsValido(aluno.whats) ||
+                    numeroWhats(aluno.whats).isEmpty()
+                ) {
                     aoAviso(
                         AvisoCartao(
                             "Falta um dado",
-                            "Preencha o nome e o WhatsApp com DDD para salvar o aluno.",
+                            when {
+                                aluno.nome.isEmpty() ->
+                                    "Preencha o nome do aluno para salvar."
+                                numeroWhats(aluno.whats).isEmpty() &&
+                                    whatsValido(aluno.whats) ->
+                                    "Este WhatsApp parece ser de outro " +
+                                        "país. Confira o número com DDD."
+                                else ->
+                                    "Confira o WhatsApp com DDD para " +
+                                        "salvar o aluno."
+                            },
                         ),
                     )
                 } else {
@@ -3521,7 +3574,7 @@ fun TelaHistorico(
                     TextoQualifica(
                         "Nenhum pagamento registrado neste mês.",
                         14,
-                        cor = Color(0xFF94A3B8),
+                        cor = CinzaTexto,
                         modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp),
                         alinhamento = TextAlign.Center,
                     )
@@ -3663,7 +3716,8 @@ fun TelaConfig(
             "Mensalidade e mensagem",
             19,
             FontWeight.ExtraBold,
-            modifier = Modifier.padding(bottom = 18.dp),
+            modifier = Modifier.padding(bottom = 18.dp)
+                .semantics { heading() },
             espacamento = -0.38f,
         )
         Campo(
@@ -3882,7 +3936,7 @@ fun Gaveta(
                     "Os dados ficam salvos neste celular. Faça backup de vez em " +
                         "quando para não perder os cadastros.",
                     12.5,
-                    cor = Color(0xFF94A3B8),
+                    cor = CinzaTexto,
                     modifier = Modifier.padding(top = 22.dp),
                 )
             }
@@ -3956,6 +4010,18 @@ fun CartaoAviso(
     // Foco e entrada chaveados pela identidade do aviso: aviso novo
     // por cima do anterior foca e sobe de novo, sem herdar o estado.
     val focoPrimario = remember(chave) { FocusRequester() }
+    val focoCancelar = remember(chave) { FocusRequester() }
+    // Carencia de 450 ms: aviso assincrono nao rouba o toque que
+    // era para a tela, nem o segundo toque fecha antes de ler.
+    var carencia by remember(chave) { mutableStateOf(true) }
+    LaunchedEffect(chave, visivel) {
+        if (visivel) {
+            carencia = true
+            delay(450)
+            carencia = false
+        }
+    }
+    val destrutivo = aviso.acao == "Excluir"
     var entrou by remember(chave) { mutableStateOf(false) }
     val ctxAviso = LocalContext.current
     LaunchedEffect(chave, visivel) {
@@ -3983,7 +4049,7 @@ fun CartaoAviso(
             // nao fecha o aviso (ver veu da gaveta).
             .consumirToque()
             .pointerInput(visivel) {
-                detectTapGestures(onTap = { if (visivel) aoDescartar() })
+                detectTapGestures(onTap = { if (visivel && !carencia) aoDescartar() })
             },
     )
     BoxWithConstraints(
@@ -4062,9 +4128,12 @@ fun CartaoAviso(
                         aviso.acao,
                         Azul,
                         modifier = Modifier.weight(1f).fillMaxHeight()
-                            .focusRequester(focoPrimario),
+                            .then(
+                                if (destrutivo) Modifier
+                                else Modifier.focusRequester(focoPrimario),
+                            ),
                     ) {
-                        if (visivel) {
+                        if (visivel && !carencia) {
                             aoFechar()
                             aviso.aoConfirmar?.invoke()
                         }
@@ -4073,8 +4142,15 @@ fun CartaoAviso(
                         "Cancelar",
                         Color(0xFFF1F5F9),
                         Marinho,
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                    ) { if (visivel) aoDescartar() }
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                            .then(
+                                if (destrutivo) {
+                                    Modifier.focusRequester(focoPrimario)
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                    ) { if (visivel && !carencia) aoDescartar() }
                 } else {
                     BotaoQualifica(
                         "Entendi",
@@ -4186,7 +4262,7 @@ fun CartaoEditarNome(
                     modifier = Modifier.fillMaxWidth().focusRequester(foco)
                         .semantics { contentDescription = "Seu nome" },
                     placeholder = {
-                        TextoQualifica("Seu nome", 16, cor = Color(0xFF94A3B8))
+                        TextoQualifica("Seu nome", 16, cor = CinzaTexto)
                     },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(
@@ -4318,7 +4394,7 @@ fun PrimeiraVez(
             onValueChange = { nome = it.take(MAX_NOME) },
             modifier = Modifier.widthIn(max = 340.dp).fillMaxWidth()
                 .semantics { contentDescription = "Seu nome" },
-            placeholder = { TextoQualifica("Seu nome", 18, cor = Color(0xFF94A3B8)) },
+            placeholder = { TextoQualifica("Seu nome", 18, cor = CinzaTexto) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(
                 capitalization = KeyboardCapitalization.Words,
