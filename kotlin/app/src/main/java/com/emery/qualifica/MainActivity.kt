@@ -24,6 +24,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -50,6 +51,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.imePadding
@@ -76,6 +79,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -166,6 +170,18 @@ val FonteInter = FontFamily(
 )
 
 enum class Tela { INICIO, FORM, HISTORICO, CONFIG }
+
+// Camada por cima consome o toque inteiro: nada atravessa para a tela
+// de baixo, nem rolagem comecando no cabecalho, abertura ou Bem-vindo.
+// Botoes filhos recebem o toque antes (passada principal de baixo para
+// cima), entao continuam funcionando.
+fun Modifier.consumirToque(): Modifier = this.pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) {
+            awaitPointerEvent().changes.forEach { it.consume() }
+        }
+    }
+}
 
 data class AvisoCartao(
     val titulo: String,
@@ -306,11 +322,27 @@ fun AppQualifica(
             null
         }
     }
-    val rolou = listaInicioState.firstVisibleItemIndex > 0 ||
-        listaInicioState.firstVisibleItemScrollOffset > 24 ||
-        formScrollState.value > 24 || configScrollState.value > 24 ||
-        historicoState.firstVisibleItemIndex > 0 ||
-        historicoState.firstVisibleItemScrollOffset > 24
+    // Borda do cabecalho so pela rolagem da tela atual, limiar de
+    // 8 dp como o scrollY > 8 do antigo. derivedStateOf: rolar nao
+    // recompoe o app inteiro, so quando cruza o limiar.
+    val limiarRolagemPx = with(LocalDensity.current) { 8.dp.roundToPx() }
+    val rolou by remember(tela, limiarRolagemPx) {
+        derivedStateOf {
+            when (tela) {
+                Tela.INICIO -> listaInicioState.firstVisibleItemIndex > 0 ||
+                    listaInicioState.firstVisibleItemScrollOffset > limiarRolagemPx
+                Tela.FORM -> formScrollState.value > limiarRolagemPx
+                Tela.CONFIG -> configScrollState.value > limiarRolagemPx
+                Tela.HISTORICO -> historicoState.firstVisibleItemIndex > 0 ||
+                    historicoState.firstVisibleItemScrollOffset > limiarRolagemPx
+            }
+        }
+    }
+    val corBordaTopo by animateColorAsState(
+        if (rolou) Marinho.copy(alpha = 0.08f) else Color.Transparent,
+        tween(250),
+        label = "bordaTopo",
+    )
     val foco = LocalFocusManager.current
     val densidade = LocalDensity.current
     val tecladoAberto = WindowInsets.ime.getBottom(densidade) > 0
@@ -380,6 +412,17 @@ fun AppQualifica(
             jaAvaliouPrimeiraVez = true
             if (dados?.nomeUsuario.isNullOrEmpty()) primeiraVez = true
             abertura = false
+        }
+    }
+    // Trocar de tela ou de aluno volta a rolagem ao topo, como o
+    // window.scrollTo(0, 0) do mostrar() antigo. O inicio mantem a
+    // rolagem, busca e filtro ao voltar de editar ou do historico.
+    LaunchedEffect(tela, editando) {
+        when (tela) {
+            Tela.FORM -> formScrollState.scrollTo(0)
+            Tela.CONFIG -> configScrollState.scrollTo(0)
+            Tela.HISTORICO -> historicoState.scrollToItem(0)
+            Tela.INICIO -> Unit
         }
     }
     LaunchedEffect(pedidoInicio) {
@@ -550,7 +593,6 @@ fun AppQualifica(
         rascunhoConfig = null
         tela = Tela.INICIO
         editando = -1
-        menuAberto = false
         versao++
         aviso = AvisoCartao(
             "Backup importado",
@@ -798,6 +840,7 @@ fun AppQualifica(
                         Modifier
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
+                            .consumirToque()
                             .onGloballyPositioned { alturaTopoPx = it.size.height },
                     ) {
                         if (efeitoDesfoque != null) {
@@ -836,13 +879,7 @@ fun AppQualifica(
                                 Modifier
                                     .fillMaxWidth()
                                     .height(1.dp)
-                                    .background(
-                                        if (rolou) {
-                                            Marinho.copy(alpha = 0.08f)
-                                        } else {
-                                            Color.Transparent
-                                        },
-                                    ),
+                                    .background(corBordaTopo),
                             )
                         }
                     }
@@ -862,11 +899,11 @@ fun AppQualifica(
                     tela = Tela.CONFIG
                 },
                 aoExportar = {
-                    menuAberto = false
+                    // Como no antigo, exportar e importar nao fecham a
+                    // gaveta: o aviso aparece por cima dela.
                     exportarBackup()
                 },
                 aoImportar = {
-                    menuAberto = false
                     try {
                         importar.launch(arrayOf("application/json", "*/*"))
                     } catch (e: Exception) {
@@ -1054,10 +1091,12 @@ fun TextoQualifica(
     alinhamento: TextAlign? = null,
     espacamento: Float = 0f,
     maxLinhas: Int = Int.MAX_VALUE,
+    semCorte: Boolean = false,
 ) {
     Text(
         text = texto,
         modifier = modifier,
+        softWrap = !semCorte,
         style = TextStyle(
             fontFamily = FonteInter,
             fontSize = tamanho.sp,
@@ -1067,7 +1106,7 @@ fun TextoQualifica(
             textAlign = alinhamento ?: TextAlign.Unspecified,
         ),
         maxLines = maxLinhas,
-        overflow = TextOverflow.Ellipsis,
+        overflow = if (semCorte) TextOverflow.Visible else TextOverflow.Ellipsis,
     )
 }
 
@@ -1146,8 +1185,15 @@ fun Abertura() {
         tween(450, easing = aparece),
         label = "frase",
     )
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(Color.White).consumirToque()
+            .statusBarsPadding().navigationBarsPadding(),
+        contentAlignment = Alignment.Center,
+    ) {
+    // min(78vw, 300px) do antigo: widthIn depois de fillMaxWidth nao
+    // limitava nada em tela larga.
+    val larguraLogo = minOf(maxWidth * 0.78f, 300.dp)
     Column(
-        Modifier.fillMaxSize().background(Color.White).statusBarsPadding().navigationBarsPadding(),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -1155,8 +1201,7 @@ fun Abertura() {
             painterResource(R.drawable.logo_abertura),
             contentDescription = null,
             modifier = Modifier
-                .fillMaxWidth(0.78f)
-                .widthIn(max = 300.dp)
+                .width(larguraLogo)
                 .offset(y = (14f * (1f - progresso)).dp)
                 .scale(0.72f + 0.28f * progresso)
                 .alpha(progresso.coerceIn(0f, 1f)),
@@ -1166,8 +1211,7 @@ fun Abertura() {
             painterResource(R.drawable.logo_completa),
             contentDescription = "Cursos Qualifica",
             modifier = Modifier
-                .fillMaxWidth(0.78f)
-                .widthIn(max = 300.dp)
+                .width(larguraLogo)
                 .offset(y = (-16f + 10f * (1f - alfaLogo)).dp)
                 .alpha(alfaLogo),
             contentScale = ContentScale.FillWidth,
@@ -1177,9 +1221,11 @@ fun Abertura() {
             13,
             FontWeight.Bold,
             VerdeAzulado,
-            Modifier.offset(y = (10f * (1f - alfaFrase)).dp).alpha(alfaFrase),
+            Modifier.padding(top = 10.dp)
+                .offset(y = (10f * (1f - alfaFrase)).dp).alpha(alfaFrase),
             espacamento = 1.8f,
         )
+    }
     }
 }
 
@@ -1216,7 +1262,7 @@ fun TopoApp(nomeUsuario: String?, aoMenu: () -> Unit, aoEditarNome: () -> Unit) 
                         role = Role.Button
                         contentDescription = "Menu"
                     }
-                    .size(46.dp)
+                    .size(48.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(Color.White)
                     .border(1.dp, Borda, RoundedCornerShape(14.dp))
@@ -1233,17 +1279,26 @@ fun TopoApp(nomeUsuario: String?, aoMenu: () -> Unit, aoEditarNome: () -> Unit) 
                 }
             }
         }
-        if (!nomeUsuario.isNullOrEmpty()) {
-            TextoQualifica(
-                "Olá, $nomeUsuario",
-                14,
-                FontWeight.SemiBold,
-                CinzaTexto,
-                Modifier
-                    .padding(top = 2.dp)
-                    .clickable(role = Role.Button) { aoEditarNome() }
-                    .padding(vertical = 8.dp),
-            )
+        // Lugar do Ola sempre reservado: cabecalho com a mesma altura
+        // com ou sem nome, como o padding fixo do antigo. Sem nome, o
+        // toque no lugar abre o cartao para definir.
+        Box(
+            Modifier
+                .padding(top = 2.dp)
+                .heightIn(min = 40.dp)
+                .fillMaxWidth()
+                .clickable(role = Role.Button) { aoEditarNome() },
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            if (!nomeUsuario.isNullOrEmpty()) {
+                TextoQualifica(
+                    "Olá, $nomeUsuario",
+                    14,
+                    FontWeight.SemiBold,
+                    CinzaTexto,
+                    maxLinhas = 1,
+                )
+            }
         }
     }
 }
@@ -1266,6 +1321,7 @@ fun BotaoNovo(modifier: Modifier, aoClicar: () -> Unit) {
                     true
                 }
             }
+            .imePadding()
             .navigationBarsPadding()
             .padding(end = 20.dp, bottom = 24.dp)
             .size(62.dp)
@@ -1381,7 +1437,9 @@ fun TelaInicio(
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
     LazyColumn(
-        Modifier.fillMaxSize().widthIn(max = 560.dp).padding(horizontal = 18.dp),
+        // widthIn antes de preencher: teto de 560 dp de verdade.
+        Modifier.widthIn(max = 560.dp).fillMaxSize().imePadding()
+            .padding(horizontal = 18.dp),
         state = listaState,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
             top = topoPadding + 14.dp,
@@ -1456,22 +1514,22 @@ fun TelaInicio(
                     }
                     Row(
                         Modifier.padding(top = 15.dp),
-                        horizontalArrangement = Arrangement.spacedBy(22.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         ColunaResumo(
                             "ESPERADO",
                             fmtValor(resumo.esperado),
-                            Modifier.weight(1f),
+                            Modifier.weight(1.15f),
                         )
                         ColunaResumo(
                             "PENDENTE",
                             fmtValor(resumo.pendente),
-                            Modifier.weight(1f),
+                            Modifier.weight(1.15f),
                         )
                         ColunaResumo(
                             "VS " + nomeMes(YearMonth.from(hoje).minusMonths(1)).uppercase(),
                             resumo.comparativo,
-                            Modifier.weight(1f),
+                            Modifier.weight(0.7f),
                         )
                     }
                     TextoQualifica(
@@ -1549,8 +1607,15 @@ fun TelaInicio(
 @Composable
 fun ColunaResumo(rotulo: String, valor: String, modifier: Modifier = Modifier) {
     Column(modifier) {
-        TextoQualifica(rotulo, 11, FontWeight.SemiBold, Color(0xFFBFDBFE), maxLinhas = 1)
-        TextoQualifica(valor, 16, FontWeight.ExtraBold, Color.White, maxLinhas = 1)
+        TextoQualifica(
+            rotulo, 11, FontWeight.SemiBold, Color(0xFFBFDBFE),
+            maxLinhas = 1, semCorte = true,
+        )
+        // Sem reticencias: valor com milhar nao corta.
+        TextoQualifica(
+            valor, 15, FontWeight.ExtraBold, Color.White,
+            maxLinhas = 1, semCorte = true,
+        )
     }
 }
 
@@ -1643,7 +1708,7 @@ fun CartaoAluno(
             Selo(status)
         }
         Row(
-            Modifier.padding(top = 14.dp),
+            Modifier.padding(top = 14.dp).height(IntrinsicSize.Min),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (status.naoComecou) {
@@ -1654,21 +1719,24 @@ fun CartaoAluno(
                     "Editar",
                     Color(0xFFF1F5F9),
                     Marinho,
-                    Modifier.weight(1f),
+                    Modifier.weight(1f).fillMaxHeight(),
                 ) { aoEditar() }
             } else if (status.tipo != TipoStatus.OK) {
-                BotaoWhats(Modifier.weight(1.6f)) { aoCobrar() }
-                BotaoQualifica("Recebi", Azul, modifier = Modifier.weight(1f)) { aoRecebi() }
+                BotaoWhats(Modifier.weight(1.6f).fillMaxHeight()) { aoCobrar() }
+                BotaoQualifica("Recebi", Azul, modifier = Modifier.weight(1f).fillMaxHeight()) { aoRecebi() }
             } else {
                 BotaoQualifica(
                     "Desfazer pagamento",
                     Color(0xFFF1F5F9),
                     Marinho,
-                    Modifier.weight(1f),
+                    Modifier.weight(1f).fillMaxHeight(),
                 ) { aoDesfazer() }
             }
             if (!status.naoComecou) {
-                BotaoQualifica("Editar", Color(0xFFF1F5F9), Marinho) { aoEditar() }
+                BotaoQualifica(
+                    "Editar", Color(0xFFF1F5F9), Marinho,
+                    Modifier.fillMaxHeight(),
+                ) { aoEditar() }
             }
         }
     }
@@ -1688,7 +1756,10 @@ fun Selo(status: Status) {
             .background(fundo)
             .padding(horizontal = 9.dp, vertical = 6.dp),
     ) {
-        TextoQualifica(status.texto, 10, FontWeight.ExtraBold, cor)
+        TextoQualifica(
+            status.texto, 10, FontWeight.ExtraBold, cor,
+            maxLinhas = 1, semCorte = true,
+        )
     }
 }
 
@@ -1758,10 +1829,11 @@ fun TelaForm(
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
     Column(
         Modifier
-            .fillMaxSize()
             .widthIn(max = 560.dp)
+            .fillMaxSize()
             .verticalScroll(scrollState)
             .imePadding()
+            .navigationBarsPadding()
             .padding(horizontal = 18.dp)
             .padding(top = topoPadding + 22.dp, bottom = 22.dp),
     ) {
@@ -1887,13 +1959,13 @@ fun TelaForm(
             modifier = Modifier.padding(top = 8.dp),
         )
         Row(
-            Modifier.padding(top = 16.dp),
+            Modifier.padding(top = 16.dp).height(IntrinsicSize.Min),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            BotaoQualifica("Voltar", Color(0xFFF1F5F9), Marinho, Modifier.weight(1f)) {
+            BotaoQualifica("Voltar", Color(0xFFF1F5F9), Marinho, Modifier.weight(1f).fillMaxHeight()) {
                 aoVoltar()
             }
-            BotaoQualifica("Salvar aluno", Azul, modifier = Modifier.weight(2f)) {
+            BotaoQualifica("Salvar aluno", Azul, modifier = Modifier.weight(2f).fillMaxHeight()) {
                 val aluno = Aluno(
                     nome = nome.trim(),
                     resp = resp.trim(),
@@ -1944,10 +2016,12 @@ fun TelaHistorico(
         .sortedByDescending { it.pagos[chave] }
     val total = pagos.sumOf { valorDoAluno(dados, it) }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    LaunchedEffect(desloc) { listaState.scrollToItem(0) }
     Column(
         Modifier
-            .fillMaxSize()
             .widthIn(max = 560.dp)
+            .fillMaxSize()
+            .navigationBarsPadding()
             .padding(horizontal = 18.dp)
             .padding(top = topoPadding),
     ) {
@@ -2083,10 +2157,11 @@ fun TelaConfig(
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
     Column(
         Modifier
-            .fillMaxSize()
             .widthIn(max = 560.dp)
+            .fillMaxSize()
             .verticalScroll(scrollState)
             .imePadding()
+            .navigationBarsPadding()
             .padding(horizontal = 18.dp)
             .padding(top = topoPadding + 22.dp, bottom = 22.dp),
     ) {
@@ -2119,13 +2194,13 @@ fun TelaConfig(
             cor = CinzaTexto,
         )
         Row(
-            Modifier.padding(top = 16.dp),
+            Modifier.padding(top = 16.dp).height(IntrinsicSize.Min),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            BotaoQualifica("Voltar", Color(0xFFF1F5F9), Marinho, Modifier.weight(1f)) {
+            BotaoQualifica("Voltar", Color(0xFFF1F5F9), Marinho, Modifier.weight(1f).fillMaxHeight()) {
                 aoVoltar()
             }
-            BotaoQualifica("Salvar", Azul, modifier = Modifier.weight(2f)) {
+            BotaoQualifica("Salvar", Azul, modifier = Modifier.weight(2f).fillMaxHeight()) {
                 dados.valores[CURSO_BASICA] =
                     parseValor(valorBasica).takeIf { it > 0 }
                         ?: dados.valores[CURSO_BASICA] ?: 150.0
@@ -2175,14 +2250,15 @@ fun Gaveta(
         enter = fadeIn(tween(250)),
         exit = fadeOut(tween(250)),
     ) {
+        // Veu consome o toque ate o fim da saida; so fecha se aberta.
         Box(
             Modifier
                 .fillMaxSize()
                 .background(Marinho.copy(alpha = 0.45f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) { aoFechar() },
+                .pointerInput(aberta) {
+                    detectTapGestures(onTap = { if (aberta) aoFechar() })
+                }
+                .consumirToque(),
         )
     }
     AnimatedVisibility(
@@ -2191,12 +2267,13 @@ fun Gaveta(
         exit = slideOutHorizontally(tween(300)) { it },
         modifier = Modifier.fillMaxSize(),
     ) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
+        BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
+            // min(86vw, 320px) do antigo.
+            val larguraGaveta = minOf(maxWidth * 0.86f, 320.dp)
             Column(
                 Modifier
                     .fillMaxHeight()
-                    .fillMaxWidth(0.86f)
-                    .widthIn(max = 320.dp)
+                    .width(larguraGaveta)
                     .background(Color.White)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -2303,8 +2380,8 @@ fun CartaoAviso(
     Box(Modifier.fillMaxSize().navigationBarsPadding().imePadding(), contentAlignment = Alignment.BottomCenter) {
         Column(
             Modifier
-                .fillMaxWidth()
                 .widthIn(max = 560.dp)
+                .fillMaxWidth()
                 .padding(16.dp)
                 .clip(RoundedCornerShape(20.dp))
                 .background(Color.White)
@@ -2329,18 +2406,21 @@ fun CartaoAviso(
                 cor = Color(0xFF475569),
                 modifier = Modifier.padding(top = 8.dp, bottom = 16.dp),
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                Modifier.height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 if (aviso.compartilhar) {
                     BotaoQualifica(
                         "Compartilhar",
                         VerdeWhats,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
                     ) { aoCompartilhar() }
                     BotaoQualifica(
                         "Fechar",
                         Color(0xFFF1F5F9),
                         Marinho,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
                     ) { aoFechar() }
                 } else if (aviso.acao != null) {
                     BotaoQualifica(
@@ -2361,7 +2441,7 @@ fun CartaoAviso(
                     BotaoQualifica(
                         "Entendi",
                         Azul,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
                     ) { aoFechar() }
                 }
             }
@@ -2393,8 +2473,8 @@ fun CartaoEditarNome(
     Box(Modifier.fillMaxSize().navigationBarsPadding().imePadding(), contentAlignment = Alignment.BottomCenter) {
         Column(
             Modifier
-                .fillMaxWidth()
                 .widthIn(max = 480.dp)
+                .fillMaxWidth()
                 .padding(horizontal = 18.dp, vertical = 22.dp)
                 .clip(RoundedCornerShape(24.dp))
                 .background(Color.White)
@@ -2437,13 +2517,16 @@ fun CartaoEditarNome(
                 ),
             )
             Row(
-                Modifier.padding(top = 16.dp),
+                Modifier.padding(top = 16.dp).height(IntrinsicSize.Min),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                BotaoQualifica("Cancelar", Color(0xFFF1F5F9), Marinho, Modifier.weight(1f)) {
+                BotaoQualifica(
+                    "Cancelar", Color(0xFFF1F5F9), Marinho,
+                    Modifier.weight(1f).fillMaxHeight(),
+                ) {
                     aoFechar()
                 }
-                BotaoQualifica("Salvar", Azul, modifier = Modifier.weight(1f)) {
+                BotaoQualifica("Salvar", Azul, modifier = Modifier.weight(1f).fillMaxHeight()) {
                     if (nome.trim().isNotEmpty()) aoSalvar(nome.trim())
                 }
             }
@@ -2464,6 +2547,7 @@ fun PrimeiraVez(
         Modifier
             .fillMaxSize()
             .background(Color.White)
+            .consumirToque()
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
@@ -2624,7 +2708,7 @@ fun BemVindo(
         label = "saidaBemVindo",
     )
     val densidade = LocalDensity.current
-    BoxWithConstraints(Modifier.fillMaxSize().alpha(alfaSaida)) {
+    BoxWithConstraints(Modifier.fillMaxSize().consumirToque().alpha(alfaSaida)) {
         val larguraPx = with(densidade) { maxWidth.toPx() }
         val alturaPx = with(densidade) { maxHeight.toPx() }
         val (retangulo, raioPx) = retanguloExpansao(
