@@ -36,7 +36,7 @@ fun avisosPara(dados: Dados, agora: LocalDateTime = LocalDateTime.now()): List<A
             val mes = YearMonth.from(agora).plusMonths(m.toLong())
             val chave = chaveMes(mes)
             if (a.inicio.isNotEmpty() && chave < a.inicio) continue
-            if (a.pagos.containsKey(chave)) continue
+            if (!a.pagos[chave].isNullOrEmpty()) continue
             val venc = dataVencimento(a, mes)
             val textos = listOf(
                 Triple(
@@ -149,6 +149,7 @@ class AvisoReceiver : BroadcastReceiver() {
             0,
             Intent(ctx, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("abrirInicio", true)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )

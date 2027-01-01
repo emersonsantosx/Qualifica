@@ -49,6 +49,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -60,6 +62,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
@@ -98,6 +101,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
@@ -109,6 +113,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.googlefonts.Font
 import androidx.compose.ui.text.googlefonts.GoogleFont
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -163,20 +169,35 @@ data class AvisoCartao(
 )
 
 class MainActivity : ComponentActivity() {
+    private var pedidoInicio by mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         criarCanalAvisos(this)
+        pedidoInicio = intent?.getBooleanExtra("abrirInicio", false) == true
         setContent {
             MaterialTheme {
-                AppQualifica()
+                AppQualifica(
+                    pedidoInicio = pedidoInicio,
+                    aoConsumirPedidoInicio = { pedidoInicio = false },
+                )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra("abrirInicio", false)) pedidoInicio = true
     }
 }
 
 @Composable
-fun AppQualifica() {
+fun AppQualifica(
+    pedidoInicio: Boolean = false,
+    aoConsumirPedidoInicio: () -> Unit = {},
+) {
     val ctx = LocalContext.current
     var dados by remember { mutableStateOf<Dados?>(null) }
     var tela by remember { mutableStateOf(Tela.INICIO) }
@@ -190,7 +211,15 @@ fun AppQualifica() {
     var ultimoBackup by remember { mutableStateOf<String?>(null) }
     var ultimoBackupUri by remember { mutableStateOf<Uri?>(null) }
     var versao by remember { mutableIntStateOf(0) }
+    var aberturaPronta by remember { mutableStateOf(false) }
+    var jaAvaliouPrimeiraVez by remember { mutableStateOf(false) }
+    var jaMostrouPermissao by remember { mutableStateOf(false) }
+    var buscaInicio by remember { mutableStateOf("") }
+    var filtroInicio by remember { mutableStateOf("todos") }
+    val listaInicioState = rememberLazyListState()
     val foco = LocalFocusManager.current
+    val densidade = LocalDensity.current
+    val tecladoAberto = WindowInsets.ime.getBottom(densidade) > 0
 
     fun gravar() {
         dados?.let { gravarDados(ctx, it) }
@@ -213,11 +242,25 @@ fun AppQualifica() {
             }
         }
     }
-    LaunchedEffect(dados) {
-        if (dados != null) {
-            delay(1400)
+    // Abertura dura 1,4 s como no antigo, contados da abertura do app,
+    // nao do fim de uma migracao lenta. Importar backup depois nao
+    // reabre a primeira vez so porque o arquivo nao tem nomeUsuario.
+    LaunchedEffect(Unit) {
+        delay(1400)
+        aberturaPronta = true
+    }
+    LaunchedEffect(dados, aberturaPronta) {
+        if (dados != null && aberturaPronta && !jaAvaliouPrimeiraVez) {
+            jaAvaliouPrimeiraVez = true
             if (dados?.nomeUsuario.isNullOrEmpty()) primeiraVez = true
             abertura = false
+        }
+    }
+    LaunchedEffect(pedidoInicio) {
+        if (pedidoInicio) {
+            tela = Tela.INICIO
+            menuAberto = false
+            aoConsumirPedidoInicio()
         }
     }
     LaunchedEffect(aviso) {
@@ -234,8 +277,10 @@ fun AppQualifica() {
     ) { ok ->
         if (ok) dados?.let { agendarAvisos(ctx, it) }
     }
-    LaunchedEffect(dados, abertura, primeiraVez, bemVindo) {
-        if (dados == null || abertura || primeiraVez || bemVindo != null) {
+    LaunchedEffect(dados, abertura, primeiraVez, bemVindo, aviso) {
+        if (dados == null || abertura || primeiraVez || bemVindo != null ||
+            aviso != null || jaMostrouPermissao
+        ) {
             return@LaunchedEffect
         }
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -244,6 +289,7 @@ fun AppQualifica() {
                 Manifest.permission.POST_NOTIFICATIONS,
             ) != PackageManager.PERMISSION_GRANTED
         ) {
+            jaMostrouPermissao = true
             aviso = AvisoCartao(
                 "Avisos de vencimento",
                 "Para avisar 3 dias antes, no dia e 1 dia depois do vencimento, " +
@@ -311,7 +357,14 @@ fun AppQualifica() {
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        ctx.startActivity(Intent.createChooser(intent, "Compartilhar backup"))
+        try {
+            ctx.startActivity(Intent.createChooser(intent, "Compartilhar backup"))
+        } catch (e: Exception) {
+            aviso = AvisoCartao(
+                "Não foi possível compartilhar",
+                "O backup continua salvo nos Downloads do celular.",
+            )
+        }
     }
 
     // Voltar do sistema igual ao Cordova: fecha aviso, cartao de nome e
@@ -322,6 +375,7 @@ fun AppQualifica() {
             editandoNome -> editandoNome = false
             menuAberto -> menuAberto = false
             primeiraVez || bemVindo != null || abertura -> Unit
+            tecladoAberto -> foco.clearFocus()
             tela != Tela.INICIO -> tela = Tela.INICIO
             else -> foco.clearFocus()
         }
@@ -348,6 +402,11 @@ fun AppQualifica() {
                         when (t) {
                             Tela.INICIO -> TelaInicio(
                                 dados = d,
+                                busca = buscaInicio,
+                                aoBuscar = { buscaInicio = it },
+                                filtro = filtroInicio,
+                                aoFiltrar = { filtroInicio = it },
+                                listaState = listaInicioState,
                                 aoHistorico = { tela = Tela.HISTORICO },
                                 aoCobrar = { a ->
                                     if (!abrirWhats(ctx, d, a)) {
@@ -431,7 +490,14 @@ fun AppQualifica() {
                 },
                 aoImportar = {
                     menuAberto = false
-                    importar.launch(arrayOf("application/json", "*/*"))
+                    try {
+                        importar.launch(arrayOf("application/json", "*/*"))
+                    } catch (e: Exception) {
+                        aviso = AvisoCartao(
+                            "Não foi possível importar",
+                            "Nenhum seletor de arquivos foi encontrado neste celular.",
+                        )
+                    }
                 },
             )
             if (editandoNome) {
@@ -503,7 +569,10 @@ fun salvarNosDownloads(ctx: android.content.Context, texto: String): Uri {
             put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
         }
         val resolver = ctx.contentResolver
-        // Sobrescreve o backup anterior de mesmo nome, como o Cordova fazia.
+        // Sobrescreve o backup anterior de mesmo nome, como o Cordova
+        // fazia. Apagar e inserir de novo podia gerar
+        // "qualifica-backup (1).json" se a exclusao fosse recusada.
+        var existente: Uri? = null
         resolver.query(
             MediaStore.Downloads.EXTERNAL_CONTENT_URI,
             arrayOf(MediaStore.Downloads._ID),
@@ -511,21 +580,17 @@ fun salvarNosDownloads(ctx: android.content.Context, texto: String): Uri {
             arrayOf("qualifica-backup.json"),
             null,
         )?.use { cursor ->
-            while (cursor.moveToNext()) {
-                val id = cursor.getLong(0)
-                resolver.delete(
-                    Uri.withAppendedPath(
-                        MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                        id.toString(),
-                    ),
-                    null,
-                    null,
+            if (cursor.moveToFirst()) {
+                existente = Uri.withAppendedPath(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    cursor.getLong(0).toString(),
                 )
             }
         }
-        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, valores)
+        val uri = existente
+            ?: resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, valores)
             ?: throw IllegalStateException("sem uri")
-        resolver.openOutputStream(uri)?.use { it.write(texto.toByteArray()) }
+        resolver.openOutputStream(uri, "wt")?.use { it.write(texto.toByteArray()) }
             ?: throw IllegalStateException("sem saida")
         return uri
     }
@@ -583,6 +648,10 @@ fun BotaoQualifica(
             .semantics {
                 role = Role.Button
                 contentDescription = texto
+                onClick {
+                    aoClicar()
+                    true
+                }
             }
             .scale(escala)
             .clip(RoundedCornerShape(13.dp))
@@ -644,7 +713,8 @@ fun Abertura() {
             painterResource(R.drawable.logo_abertura),
             contentDescription = null,
             modifier = Modifier
-                .width(300.dp)
+                .fillMaxWidth(0.78f)
+                .widthIn(max = 300.dp)
                 .offset(y = (14f * (1f - progresso)).dp)
                 .scale(0.72f + 0.28f * progresso)
                 .alpha(progresso.coerceIn(0f, 1f)),
@@ -654,7 +724,8 @@ fun Abertura() {
             painterResource(R.drawable.logo_completa),
             contentDescription = "Cursos Qualifica",
             modifier = Modifier
-                .width(300.dp)
+                .fillMaxWidth(0.78f)
+                .widthIn(max = 300.dp)
                 .offset(y = (-16f + 10f * (1f - alfaLogo)).dp)
                 .alpha(alfaLogo),
             contentScale = ContentScale.FillWidth,
@@ -708,7 +779,7 @@ fun TopoApp(nomeUsuario: String?, aoMenu: () -> Unit, aoEditarNome: () -> Unit) 
                     .clip(RoundedCornerShape(14.dp))
                     .background(Color.White)
                     .border(1.dp, Borda, RoundedCornerShape(14.dp))
-                    .clickable { aoMenu() },
+                    .clickable(role = Role.Button) { aoMenu() },
                 contentAlignment = Alignment.Center,
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -728,9 +799,9 @@ fun TopoApp(nomeUsuario: String?, aoMenu: () -> Unit, aoEditarNome: () -> Unit) 
                 FontWeight.SemiBold,
                 CinzaTexto,
                 Modifier
-                    .padding(top = 6.dp)
-                    .clickable { aoEditarNome() }
-                    .padding(vertical = 4.dp),
+                    .padding(top = 2.dp)
+                    .clickable(role = Role.Button) { aoEditarNome() }
+                    .padding(vertical = 8.dp),
             )
         }
     }
@@ -749,6 +820,10 @@ fun BotaoNovo(modifier: Modifier, aoClicar: () -> Unit) {
             .semantics {
                 role = Role.Button
                 contentDescription = "Novo aluno"
+                onClick {
+                    aoClicar()
+                    true
+                }
             }
             .navigationBarsPadding()
             .padding(end = 20.dp, bottom = 24.dp)
@@ -782,6 +857,7 @@ fun Campo(
     linhas: Int = 1,
     foco: FocusRequester? = null,
 ) {
+    val focoLocal = LocalFocusManager.current
     TextoQualifica(rotulo, 13, FontWeight.Bold, Color(0xFF334155))
     OutlinedTextField(
         value = valor,
@@ -795,7 +871,19 @@ fun Campo(
                 TextoQualifica(placeholder, 16, cor = Color(0xFF94A3B8))
             }
         },
-        keyboardOptions = KeyboardOptions(keyboardType = teclado),
+        singleLine = linhas == 1,
+        keyboardOptions = KeyboardOptions(
+            keyboardType = teclado,
+            capitalization = when {
+                linhas > 1 -> KeyboardCapitalization.Sentences
+                teclado == KeyboardType.Text -> KeyboardCapitalization.Words
+                else -> KeyboardCapitalization.None
+            },
+            imeAction = if (linhas == 1) ImeAction.Done else ImeAction.Default,
+        ),
+        keyboardActions = KeyboardActions(
+            onDone = { focoLocal.clearFocus() },
+        ),
         minLines = linhas,
         maxLines = if (linhas > 1) linhas else 1,
         shape = RoundedCornerShape(15.dp),
@@ -822,14 +910,17 @@ fun semAcento(texto: String): String =
 @Composable
 fun TelaInicio(
     dados: Dados,
+    busca: String,
+    aoBuscar: (String) -> Unit,
+    filtro: String,
+    aoFiltrar: (String) -> Unit,
+    listaState: androidx.compose.foundation.lazy.LazyListState,
     aoHistorico: () -> Unit,
     aoCobrar: (Aluno) -> Unit,
     aoRecebi: (Aluno) -> Unit,
     aoDesfazer: (Aluno) -> Unit,
     aoEditar: (Int) -> Unit,
 ) {
-    var busca by remember { mutableStateOf("") }
-    var filtro by remember { mutableStateOf("todos") }
     val hoje = LocalDate.now()
     val resumo = resumoMes(dados, hoje)
     val ordem = mapOf(
@@ -846,8 +937,10 @@ fun TelaInicio(
         }
         .sortedBy { ordem[it.third.tipo] }
 
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
     LazyColumn(
         Modifier.fillMaxSize().widthIn(max = 560.dp).padding(horizontal = 18.dp),
+        state = listaState,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 110.dp),
     ) {
         item {
@@ -859,7 +952,7 @@ fun TelaInicio(
                     .background(
                         Brush.linearGradient(listOf(Marinho, Azul)),
                     )
-                    .clickable { aoHistorico() }
+                    .clickable(role = Role.Button) { aoHistorico() }
                     .padding(22.dp),
             ) {
                 // Anel verde-azulado no canto, como no atual.
@@ -920,11 +1013,20 @@ fun TelaInicio(
                         Modifier.padding(top = 15.dp),
                         horizontalArrangement = Arrangement.spacedBy(22.dp),
                     ) {
-                        ColunaResumo("ESPERADO", fmtValor(resumo.esperado))
-                        ColunaResumo("PENDENTE", fmtValor(resumo.pendente))
+                        ColunaResumo(
+                            "ESPERADO",
+                            fmtValor(resumo.esperado),
+                            Modifier.weight(1f),
+                        )
+                        ColunaResumo(
+                            "PENDENTE",
+                            fmtValor(resumo.pendente),
+                            Modifier.weight(1f),
+                        )
                         ColunaResumo(
                             "VS " + nomeMes(YearMonth.from(hoje).minusMonths(1)).uppercase(),
                             resumo.comparativo,
+                            Modifier.weight(1f),
                         )
                     }
                     TextoQualifica(
@@ -945,10 +1047,14 @@ fun TelaInicio(
             }
             OutlinedTextField(
                 value = busca,
-                onValueChange = { busca = it },
+                onValueChange = aoBuscar,
                 modifier = Modifier.fillMaxWidth(),
                 placeholder = { TextoQualifica("Buscar aluno", 16, cor = Color(0xFF94A3B8)) },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Words,
+                    imeAction = ImeAction.Done,
+                ),
                 shape = RoundedCornerShape(16.dp),
                 textStyle = TextStyle(fontFamily = FonteInter, fontSize = 16.sp, color = Marinho, textAlign = TextAlign.Start),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -965,10 +1071,10 @@ fun TelaInicio(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Chip("Todos", filtro == "todos") { filtro = "todos" }
-                Chip("Vencidos", filtro == "atraso") { filtro = "atraso" }
-                Chip("Para vencer", filtro == "aviso") { filtro = "aviso" }
-                Chip("Pagos", filtro == "ok") { filtro = "ok" }
+                Chip("Todos", filtro == "todos") { aoFiltrar("todos") }
+                Chip("Vencidos", filtro == "atraso") { aoFiltrar("atraso") }
+                Chip("Para vencer", filtro == "aviso") { aoFiltrar("aviso") }
+                Chip("Pagos", filtro == "ok") { aoFiltrar("ok") }
             }
             if (lista.isEmpty()) {
                 TextoQualifica(
@@ -980,7 +1086,7 @@ fun TelaInicio(
                 )
             }
         }
-        itemsIndexed(lista) { idx, (a, i, s) ->
+        itemsIndexed(lista, key = { _, item -> item.second }) { idx, (a, i, s) ->
             CartaoAluno(
                 aluno = a,
                 status = s,
@@ -992,13 +1098,14 @@ fun TelaInicio(
             )
         }
     }
+    }
 }
 
 @Composable
-fun ColunaResumo(rotulo: String, valor: String) {
-    Column {
-        TextoQualifica(rotulo, 11, FontWeight.SemiBold, Color(0xFFBFDBFE))
-        TextoQualifica(valor, 16, FontWeight.ExtraBold, Color.White)
+fun ColunaResumo(rotulo: String, valor: String, modifier: Modifier = Modifier) {
+    Column(modifier) {
+        TextoQualifica(rotulo, 11, FontWeight.SemiBold, Color(0xFFBFDBFE), maxLinhas = 1)
+        TextoQualifica(valor, 16, FontWeight.ExtraBold, Color.White, maxLinhas = 1)
     }
 }
 
@@ -1027,7 +1134,7 @@ fun Chip(texto: String, ativo: Boolean, aoClicar: () -> Unit) {
                 if (ativo) Marinho else Color(0xFFE2E8F0),
                 RoundedCornerShape(99.dp),
             )
-            .clickable { aoClicar() }
+            .clickable(role = Role.Button) { aoClicar() }
             .padding(horizontal = 15.dp, vertical = 9.dp),
     ) {
         TextoQualifica(
@@ -1086,7 +1193,6 @@ fun CartaoAluno(
                     12,
                     cor = CinzaTexto,
                     modifier = Modifier.padding(top = 3.dp),
-                    maxLinhas = 1,
                 )
             }
             Selo(status)
@@ -1135,7 +1241,7 @@ fun BotaoWhats(modifier: Modifier, aoClicar: () -> Unit) {
         modifier
             .clip(RoundedCornerShape(13.dp))
             .background(VerdeWhats)
-            .clickable { aoClicar() }
+            .clickable(role = Role.Button) { aoClicar() }
             .padding(vertical = 13.dp, horizontal = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -1190,6 +1296,7 @@ fun TelaForm(
     var cursoAberto by remember { mutableStateOf(false) }
     var inicioAberto by remember { mutableStateOf(false) }
 
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
     Column(
         Modifier
             .fillMaxSize()
@@ -1221,7 +1328,7 @@ fun TelaForm(
                     .clip(RoundedCornerShape(15.dp))
                     .background(Color.White)
                     .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(15.dp))
-                    .clickable { cursoAberto = true }
+                    .clickable(role = Role.Button) { cursoAberto = true }
                     .padding(15.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1230,9 +1337,16 @@ fun TelaForm(
                 }
             }
             DropdownMenu(expanded = cursoAberto, onDismissRequest = { cursoAberto = false }) {
-                CURSOS.forEach { c ->
+                (if (curso in CURSOS) CURSOS else listOf(curso) + CURSOS).forEach { c ->
                     DropdownMenuItem(
-                        text = { TextoQualifica(c, 16) },
+                        text = {
+                            TextoQualifica(
+                                c,
+                                16,
+                                if (c == curso) FontWeight.ExtraBold else FontWeight.Normal,
+                                if (c == curso) Azul else Marinho,
+                            )
+                        },
                         onClick = {
                             curso = c
                             cursoAberto = false
@@ -1241,7 +1355,12 @@ fun TelaForm(
                 }
             }
         }
-        Campo("Dia do vencimento", dia, { dia = it.filter { ch -> ch.isDigit() } }, KeyboardType.Number)
+        Campo(
+            "Dia do vencimento",
+            dia,
+            { dia = it.filter { ch -> ch.isDigit() }.take(2) },
+            KeyboardType.Number,
+        )
         TextoQualifica("Primeiro vencimento", 13, FontWeight.Bold, Color(0xFF334155))
         Box(Modifier.padding(top = 6.dp, bottom = 4.dp)) {
             val mesInicio = runCatching { YearMonth.parse(inicio) }.getOrNull()
@@ -1251,7 +1370,7 @@ fun TelaForm(
                     .clip(RoundedCornerShape(15.dp))
                     .background(Color.White)
                     .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(15.dp))
-                    .clickable { inicioAberto = true }
+                    .clickable(role = Role.Button) { inicioAberto = true }
                     .padding(15.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1268,14 +1387,28 @@ fun TelaForm(
             }
             DropdownMenu(expanded = inicioAberto, onDismissRequest = { inicioAberto = false }) {
                 val base = YearMonth.now().minusMonths(12)
-                for (m in 0..24) {
-                    val mes = base.plusMonths(m.toLong())
+                val meses = (0..24).map { base.plusMonths(it.toLong()) }
+                    .let { lista ->
+                        val selecionado = runCatching { YearMonth.parse(inicio) }.getOrNull()
+                        if (selecionado != null && selecionado !in lista) {
+                            (lista + selecionado).sorted()
+                        } else {
+                            lista
+                        }
+                    }
+                for (mes in meses) {
                     DropdownMenuItem(
                         text = {
                             TextoQualifica(
                                 nomeMes(mes).replaceFirstChar { it.uppercase() } +
                                     " de " + mes.year,
                                 16,
+                                if (chaveMes(mes) == inicio) {
+                                    FontWeight.ExtraBold
+                                } else {
+                                    FontWeight.Normal
+                                },
+                                if (chaveMes(mes) == inicio) Azul else Marinho,
                             )
                         },
                         onClick = {
@@ -1334,6 +1467,7 @@ fun TelaForm(
         }
         Spacer(Modifier.height(24.dp))
     }
+    }
 }
 
 @Composable
@@ -1341,9 +1475,10 @@ fun TelaHistorico(dados: Dados, aoVoltar: () -> Unit) {
     var desloc by remember { mutableIntStateOf(0) }
     val mes = YearMonth.now().plusMonths(desloc.toLong())
     val chave = chaveMes(mes)
-    val pagos = dados.alunos.filter { it.pagos.containsKey(chave) }
+    val pagos = dados.alunos.filter { !it.pagos[chave].isNullOrEmpty() }
         .sortedByDescending { it.pagos[chave] }
     val total = pagos.sumOf { valorDoAluno(dados, it) }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
     Column(
         Modifier
             .fillMaxSize()
@@ -1445,6 +1580,7 @@ fun TelaHistorico(dados: Dados, aoVoltar: () -> Unit) {
             Modifier.fillMaxWidth().padding(bottom = 24.dp),
         ) { aoVoltar() }
     }
+    }
 }
 
 @Composable
@@ -1455,7 +1591,7 @@ fun BotaoSeta(texto: String, ativa: Boolean, aoClicar: () -> Unit) {
             .alpha(if (ativa) 1f else 0.35f)
             .clip(RoundedCornerShape(14.dp))
             .background(Color(0xFFF1F5F9))
-            .clickable { aoClicar() },
+            .clickable(enabled = ativa, role = Role.Button) { aoClicar() },
         contentAlignment = Alignment.Center,
     ) {
         TextoQualifica(texto, 24, FontWeight.Bold)
@@ -1478,6 +1614,7 @@ fun TelaConfig(
     var msgAntes by remember(dados) { mutableStateOf(dados.msgAntes) }
     var msgHoje by remember(dados) { mutableStateOf(dados.msgHoje) }
     var msgDepois by remember(dados) { mutableStateOf(dados.msgDepois) }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
     Column(
         Modifier
             .fillMaxSize()
@@ -1531,6 +1668,10 @@ fun TelaConfig(
                 dados.msgAntes = msgAntes
                 dados.msgHoje = msgHoje
                 dados.msgDepois = msgDepois
+                // Campo invalido mantem o valor anterior, igual ao
+                // antigo: mostra o valor que realmente ficou salvo.
+                valorBasica = formatarValorCampo(dados.valores[CURSO_BASICA] ?: 150.0)
+                valorAvancada = formatarValorCampo(dados.valores[CURSO_AVANCADA] ?: 200.0)
                 aoSalvar()
                 aoAviso(
                     AvisoCartao(
@@ -1541,6 +1682,7 @@ fun TelaConfig(
             }
         }
         Spacer(Modifier.height(24.dp))
+    }
     }
 }
 
@@ -1581,7 +1723,8 @@ fun Gaveta(
             Column(
                 Modifier
                     .fillMaxHeight()
-                    .width(320.dp)
+                    .fillMaxWidth(0.86f)
+                    .widthIn(max = 320.dp)
                     .background(Color.White)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -1614,9 +1757,9 @@ fun Gaveta(
                         TextoQualifica("Qualifica", 20, FontWeight.ExtraBold)
                     }
                 }
-                ItemMenu("R$", "Mensalidade e mensagem", "Valores por curso e texto de cobrança", aoConfig)
-                ItemMenu("↓", "Exportar backup", "Salvar os alunos em um arquivo", aoExportar)
-                ItemMenu("↑", "Importar backup", "Recuperar alunos de um arquivo", aoImportar)
+                ItemMenu("R$", "Mensalidade e mensagem", "Valores por curso e texto de cobrança", aberta, aoConfig)
+                ItemMenu("↓", "Exportar backup", "Salvar os alunos em um arquivo", aberta, aoExportar)
+                ItemMenu("↑", "Importar backup", "Recuperar alunos de um arquivo", aberta, aoImportar)
                 TextoQualifica(
                     "Os dados ficam salvos neste celular. Faça backup de vez em " +
                         "quando para não perder os cadastros.",
@@ -1630,7 +1773,13 @@ fun Gaveta(
 }
 
 @Composable
-fun ItemMenu(icone: String, titulo: String, detalhe: String, aoClicar: () -> Unit) {
+fun ItemMenu(
+    icone: String,
+    titulo: String,
+    detalhe: String,
+    ativa: Boolean,
+    aoClicar: () -> Unit,
+) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -1638,7 +1787,7 @@ fun ItemMenu(icone: String, titulo: String, detalhe: String, aoClicar: () -> Uni
             .clip(RoundedCornerShape(16.dp))
             .background(Fundo)
             .border(1.dp, Color(0xFFEEF2F7), RoundedCornerShape(16.dp))
-            .clickable { aoClicar() }
+            .clickable(enabled = ativa, role = Role.Button) { aoClicar() }
             .padding(horizontal = 16.dp, vertical = 17.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1682,6 +1831,7 @@ fun CartaoAviso(
         Column(
             Modifier
                 .fillMaxWidth()
+                .widthIn(max = 560.dp)
                 .padding(16.dp)
                 .clip(RoundedCornerShape(20.dp))
                 .background(Color.White)
@@ -1794,6 +1944,15 @@ fun CartaoEditarNome(
                 modifier = Modifier.fillMaxWidth().focusRequester(foco),
                 placeholder = { TextoQualifica("Seu nome", 16, cor = Color(0xFF94A3B8)) },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Words,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        if (nome.trim().isNotEmpty()) aoSalvar(nome.trim())
+                    },
+                ),
                 shape = RoundedCornerShape(15.dp),
                 textStyle = TextStyle(fontFamily = FonteInter, fontSize = 16.sp, color = Marinho, textAlign = TextAlign.Start),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -1841,7 +2000,7 @@ fun PrimeiraVez(
         Image(
             painterResource(R.drawable.logo_isotipo),
             contentDescription = null,
-            modifier = Modifier.size(76.dp).padding(bottom = 22.dp),
+            modifier = Modifier.padding(bottom = 22.dp).size(76.dp),
             contentScale = ContentScale.Fit,
         )
         TextoQualifica("Como você se chama?", 26, FontWeight.ExtraBold)
@@ -1860,6 +2019,25 @@ fun PrimeiraVez(
             modifier = Modifier.widthIn(max = 340.dp).fillMaxWidth(),
             placeholder = { TextoQualifica("Seu nome", 18, cor = Color(0xFF94A3B8)) },
             singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.Words,
+                imeAction = ImeAction.Done,
+            ),
+            keyboardActions = KeyboardActions(
+                onDone = {
+                    val n = nome.trim()
+                    if (n.isEmpty()) {
+                        aoAviso(
+                            AvisoCartao(
+                                "Como você se chama?",
+                                "Digite seu nome para continuar.",
+                            ),
+                        )
+                    } else {
+                        aoContinuar(n, origemBotao)
+                    }
+                },
+            ),
             shape = RoundedCornerShape(15.dp),
             textStyle = TextStyle(
                 fontFamily = FonteInter,
@@ -1881,7 +2059,7 @@ fun PrimeiraVez(
                 .onGloballyPositioned { origemBotao = it.positionInRoot() }
                 .clip(RoundedCornerShape(12.dp))
                 .background(Azul)
-                .clickable {
+                .clickable(role = Role.Button) {
                     val n = nome.trim()
                     if (n.isEmpty()) {
                         aoAviso(
