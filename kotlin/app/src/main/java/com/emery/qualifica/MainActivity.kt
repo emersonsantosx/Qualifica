@@ -13,10 +13,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -44,6 +46,9 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -151,6 +156,7 @@ data class AvisoCartao(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         criarCanalAvisos(this)
         setContent {
             MaterialTheme {
@@ -309,7 +315,7 @@ fun AppQualifica() {
         val d = dados
         if (d != null) {
             androidx.compose.runtime.key(versao) {
-                Column(Modifier.fillMaxSize()) {
+                Column(Modifier.fillMaxSize().statusBarsPadding()) {
                     TopoApp(
                         nomeUsuario = d.nomeUsuario,
                         aoMenu = { menuAberto = true },
@@ -563,29 +569,57 @@ fun BotaoQualifica(
 
 @Composable
 fun Abertura() {
+    // Fiel ao Cordova: isotipo surge em 550 ms com leve overshoot,
+    // logo completa aparece aos 250 ms subindo 10 dp, frase aos 380 ms.
     var entrou by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { entrou = true }
-    val escala by animateFloatAsState(
-        if (entrou) 1f else 0.72f,
-        spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessLow),
+    var logoVisivel by remember { mutableStateOf(false) }
+    var fraseVisivel by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        entrou = true
+        delay(250)
+        logoVisivel = true
+        delay(130)
+        fraseVisivel = true
+    }
+    val surge = CubicBezierEasing(0.2f, 0.9f, 0.3f, 1.2f)
+    val aparece = CubicBezierEasing(0.2f, 0.8f, 0.3f, 1f)
+    val progresso by animateFloatAsState(
+        if (entrou) 1f else 0f,
+        tween(550, easing = surge),
         label = "abertura",
     )
-    val alfa by animateFloatAsState(if (entrou) 1f else 0f, tween(550), label = "alfa")
+    val alfaLogo by animateFloatAsState(
+        if (logoVisivel) 1f else 0f,
+        tween(500, easing = aparece),
+        label = "logo",
+    )
+    val alfaFrase by animateFloatAsState(
+        if (fraseVisivel) 1f else 0f,
+        tween(450, easing = aparece),
+        label = "frase",
+    )
     Column(
-        Modifier.fillMaxSize().background(Color.White),
+        Modifier.fillMaxSize().background(Color.White).statusBarsPadding().navigationBarsPadding(),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
         Image(
             painterResource(R.drawable.logo_abertura),
             contentDescription = null,
-            modifier = Modifier.width(300.dp).scale(escala).alpha(alfa),
+            modifier = Modifier
+                .width(300.dp)
+                .offset(y = (14f * (1f - progresso)).dp)
+                .scale(0.72f + 0.28f * progresso)
+                .alpha(progresso.coerceIn(0f, 1f)),
             contentScale = ContentScale.FillWidth,
         )
         Image(
             painterResource(R.drawable.logo_completa),
             contentDescription = "Cursos Qualifica",
-            modifier = Modifier.width(300.dp).offset(y = (-16).dp).alpha(alfa),
+            modifier = Modifier
+                .width(300.dp)
+                .offset(y = (-16f + 10f * (1f - alfaLogo)).dp)
+                .alpha(alfaLogo),
             contentScale = ContentScale.FillWidth,
         )
         TextoQualifica(
@@ -593,6 +627,7 @@ fun Abertura() {
             13,
             FontWeight.Bold,
             VerdeAzulado,
+            Modifier.offset(y = (10f * (1f - alfaFrase)).dp).alpha(alfaFrase),
             espacamento = 1.8f,
         )
     }
@@ -670,6 +705,7 @@ fun BotaoNovo(modifier: Modifier, aoClicar: () -> Unit) {
     )
     Box(
         modifier
+            .navigationBarsPadding()
             .padding(end = 20.dp, bottom = 24.dp)
             .size(62.dp)
             .scale(escala)
@@ -722,6 +758,7 @@ fun Campo(
             fontFamily = FonteInter,
             fontSize = 16.sp,
             color = Marinho,
+            textAlign = TextAlign.Start,
         ),
         colors = OutlinedTextFieldDefaults.colors(
             focusedBorderColor = Azul,
@@ -864,7 +901,7 @@ fun TelaInicio(
                 placeholder = { TextoQualifica("Buscar aluno", 16, cor = Color(0xFF94A3B8)) },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
-                textStyle = TextStyle(fontFamily = FonteInter, fontSize = 16.sp, color = Marinho),
+                textStyle = TextStyle(fontFamily = FonteInter, fontSize = 16.sp, color = Marinho, textAlign = TextAlign.Start),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = Azul,
                     unfocusedBorderColor = Color(0xFFE2E8F0),
@@ -1131,6 +1168,7 @@ fun TelaForm(
             .fillMaxSize()
             .widthIn(max = 560.dp)
             .verticalScroll(rememberScrollState())
+            .imePadding()
             .padding(horizontal = 18.dp, vertical = 22.dp),
     ) {
         TextoQualifica(
@@ -1418,6 +1456,7 @@ fun TelaConfig(
             .fillMaxSize()
             .widthIn(max = 560.dp)
             .verticalScroll(rememberScrollState())
+            .imePadding()
             .padding(horizontal = 18.dp, vertical = 22.dp),
     ) {
         TextoQualifica(
@@ -1518,6 +1557,8 @@ fun Gaveta(
                     .width(320.dp)
                     .background(Color.White)
                     .verticalScroll(rememberScrollState())
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 24.dp),
             ) {
                 Row(
@@ -1606,7 +1647,7 @@ fun CartaoAviso(
                 indication = null,
             ) { aoFechar() },
     )
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+    Box(Modifier.fillMaxSize().navigationBarsPadding().imePadding(), contentAlignment = Alignment.BottomCenter) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -1689,7 +1730,7 @@ fun CartaoEditarNome(
                 indication = null,
             ) { aoFechar() },
     )
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+    Box(Modifier.fillMaxSize().navigationBarsPadding().imePadding(), contentAlignment = Alignment.BottomCenter) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -1713,7 +1754,7 @@ fun CartaoEditarNome(
                 placeholder = { TextoQualifica("Seu nome", 16, cor = Color(0xFF94A3B8)) },
                 singleLine = true,
                 shape = RoundedCornerShape(15.dp),
-                textStyle = TextStyle(fontFamily = FonteInter, fontSize = 16.sp, color = Marinho),
+                textStyle = TextStyle(fontFamily = FonteInter, fontSize = 16.sp, color = Marinho, textAlign = TextAlign.Start),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = Azul,
                     unfocusedBorderColor = Color(0xFFE2E8F0),
@@ -1748,6 +1789,10 @@ fun PrimeiraVez(
         Modifier
             .fillMaxSize()
             .background(Color.White)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
             .padding(28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -1779,7 +1824,7 @@ fun PrimeiraVez(
                 fontFamily = FonteInter,
                 fontSize = 18.sp,
                 color = Marinho,
-                textAlign = TextAlign.Center,
+                textAlign = TextAlign.Start,
             ),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = Azul,
