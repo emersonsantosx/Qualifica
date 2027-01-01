@@ -1,4 +1,9 @@
 import java.util.Base64
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.tasks.InputDirectory
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.TaskAction
 
 plugins {
     id("com.android.application")
@@ -8,26 +13,43 @@ plugins {
 
 // As logos originais ficam em base64 fora de res/ (kotlin/assets-src):
 // o AAPT rejeita qualquer arquivo .b64 dentro de res/. O Gradle decodifica
-// para uma pasta gerada antes de mesclar os recursos, sem etapa no workflow.
-val logosGeradas = layout.buildDirectory.dir("generated/logos/res")
-val decodificarLogos = tasks.register("decodificarLogos") {
-    val origem = rootProject.layout.projectDirectory.dir("assets-src")
-    inputs.dir(origem)
-    outputs.dir(logosGeradas)
-    doLast {
-        val destino = logosGeradas.get().asFile.resolve("drawable-nodpi")
-        destino.mkdirs()
+// para uma pasta gerada registrada como fonte de recursos da variante,
+// sem etapa no workflow. Registrar via files().builtBy em res.srcDir nao
+// bastava: a colecao era avaliada vazia antes da pasta existir e as logos
+// nao entravam no R.
+abstract class DecodificarLogos : DefaultTask() {
+    @get:InputDirectory
+    abstract val origem: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val destino: DirectoryProperty
+
+    @TaskAction
+    fun executar() {
+        val pasta = destino.get().asFile.resolve("drawable-nodpi")
+        pasta.mkdirs()
         listOf("logo_abertura", "logo_completa", "logo_isotipo").forEach { nome ->
-            val texto = origem.file("$nome.png.b64").asFile.readText()
+            val texto = origem.file("$nome.png.b64").get().asFile.readText()
                 .filterNot { it.isWhitespace() }
-            destino.resolve("$nome.png")
+            pasta.resolve("$nome.png")
                 .writeBytes(Base64.getDecoder().decode(texto))
         }
     }
 }
-// builtBy declara a dependencia para toda tarefa que consome a pasta
-// gerada, inclusive mapDebugSourceSetPaths, sem dependsOn solto.
-val logosRes = files(logosGeradas).builtBy(decodificarLogos)
+
+val decodificarLogos = tasks.register<DecodificarLogos>("decodificarLogos") {
+    origem.set(rootProject.layout.projectDirectory.dir("assets-src"))
+    destino.set(layout.buildDirectory.dir("generated/logos/res"))
+}
+
+androidComponents {
+    onVariants { variante ->
+        variante.sources.res?.addGeneratedSourceDirectory(
+            decodificarLogos,
+            DecodificarLogos::destino,
+        )
+    }
+}
 
 android {
     namespace = "com.emery.qualifica"
@@ -59,9 +81,6 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
-    sourceSets {
-        getByName("main") { res.srcDir(logosRes) }
-    }
     packaging {
         resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" }
     }

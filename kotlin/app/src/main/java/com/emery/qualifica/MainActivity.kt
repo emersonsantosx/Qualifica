@@ -518,7 +518,7 @@ fun TextoQualifica(
             fontWeight = peso,
             color = cor,
             letterSpacing = espacamento.sp,
-            textAlign = alinhamento,
+            textAlign = alinhamento ?: TextAlign.Unspecified,
         ),
         maxLines = maxLinhas,
         overflow = TextOverflow.Ellipsis,
