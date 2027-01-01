@@ -246,4 +246,20 @@ class QualificaTest {
         assertEquals(60f, meio.left, 0.001f)
         assertEquals(350f, meio.top, 0.001f)
     }
+
+    @Test
+    fun rascunhoPreservaEdicaoNaoSalva() {
+        val aluno = RascunhoAluno(2, "Ana", "", "91999999999", CURSO_BASICA, "10", "2027-01")
+        aluno.nome = "Ana Paula"
+        aluno.dia = "15"
+        // Sair da tela e voltar le o mesmo rascunho, sem gravar sozinho.
+        assertEquals("Ana Paula", aluno.nome)
+        assertEquals("15", aluno.dia)
+        assertEquals(2, aluno.editando)
+        val config = RascunhoConfig("150", "200", "antes", "hoje", "depois")
+        config.msgAntes = "mensagem nova"
+        config.valorBasica = "175"
+        assertEquals("mensagem nova", config.msgAntes)
+        assertEquals("175", config.valorBasica)
+    }
 }

@@ -196,6 +196,41 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+// Rascunhos de edicao guardados fora das telas, como o DOM do antigo:
+// sair do cadastro ou das configuracoes e voltar nao perde o que foi
+// digitado, e nada grava sozinho. Salvar, excluir ou importar backup
+// limpa o rascunho.
+class RascunhoAluno(
+    val editando: Int,
+    nome: String,
+    resp: String,
+    whats: String,
+    curso: String,
+    dia: String,
+    inicio: String,
+) {
+    var nome by mutableStateOf(nome)
+    var resp by mutableStateOf(resp)
+    var whats by mutableStateOf(whats)
+    var curso by mutableStateOf(curso)
+    var dia by mutableStateOf(dia)
+    var inicio by mutableStateOf(inicio)
+}
+
+class RascunhoConfig(
+    valorBasica: String,
+    valorAvancada: String,
+    msgAntes: String,
+    msgHoje: String,
+    msgDepois: String,
+) {
+    var valorBasica by mutableStateOf(valorBasica)
+    var valorAvancada by mutableStateOf(valorAvancada)
+    var msgAntes by mutableStateOf(msgAntes)
+    var msgHoje by mutableStateOf(msgHoje)
+    var msgDepois by mutableStateOf(msgDepois)
+}
+
 @Composable
 fun AppQualifica(
     pedidoInicio: Boolean = false,
@@ -219,6 +254,8 @@ fun AppQualifica(
     var aberturaPronta by remember { mutableStateOf(false) }
     var jaAvaliouPrimeiraVez by remember { mutableStateOf(false) }
     var jaMostrouPermissao by remember { mutableStateOf(false) }
+    var rascunhoAluno by remember { mutableStateOf<RascunhoAluno?>(null) }
+    var rascunhoConfig by remember { mutableStateOf<RascunhoConfig?>(null) }
     var buscaInicio by remember { mutableStateOf("") }
     var filtroInicio by remember { mutableStateOf("todos") }
     val listaInicioState = rememberLazyListState()
@@ -325,6 +362,8 @@ fun AppQualifica(
                 ?.bufferedReader()?.readText() ?: throw IllegalStateException()
             val novo = dadosDeJson(texto) ?: throw IllegalStateException()
             dados = novo
+            rascunhoAluno = null
+            rascunhoConfig = null
             tela = Tela.INICIO
             editando = -1
             menuAberto = false
@@ -448,10 +487,26 @@ fun AppQualifica(
                                 topoPadding = alturaTopo,
                                 scrollState = formScrollState,
                                 editando = editando,
+                                rascunho = rascunhoAluno
+                                    ?.takeIf { it.editando == editando }
+                                    ?: RascunhoAluno(
+                                        editando = editando,
+                                        nome = d.alunos.getOrNull(editando)?.nome ?: "",
+                                        resp = d.alunos.getOrNull(editando)?.resp ?: "",
+                                        whats = d.alunos.getOrNull(editando)?.whats ?: "",
+                                        curso = d.alunos.getOrNull(editando)?.curso
+                                            ?: CURSO_BASICA,
+                                        dia = (d.alunos.getOrNull(editando)?.dia ?: 10)
+                                            .toString(),
+                                        inicio = d.alunos.getOrNull(editando)?.inicio
+                                            ?.ifEmpty { chaveMes(LocalDate.now()) }
+                                            ?: chaveMes(LocalDate.now()),
+                                    ).also { rascunhoAluno = it },
                                 aoVoltar = { tela = Tela.INICIO },
                                 aoSalvar = { aluno ->
                                     if (editando >= 0) d.alunos[editando] = aluno
                                     else d.alunos.add(aluno)
+                                    rascunhoAluno = null
                                     gravar()
                                     tela = Tela.INICIO
                                 },
@@ -464,6 +519,7 @@ fun AppQualifica(
                                         acao = "Excluir",
                                         aoConfirmar = {
                                             d.alunos.removeAt(editando)
+                                            rascunhoAluno = null
                                             editando = -1
                                             gravar()
                                             tela = Tela.INICIO
@@ -482,6 +538,17 @@ fun AppQualifica(
                                 dados = d,
                                 topoPadding = alturaTopo,
                                 scrollState = configScrollState,
+                                rascunho = rascunhoConfig ?: RascunhoConfig(
+                                    valorBasica = formatarValorCampo(
+                                        d.valores[CURSO_BASICA] ?: 150.0,
+                                    ),
+                                    valorAvancada = formatarValorCampo(
+                                        d.valores[CURSO_AVANCADA] ?: 200.0,
+                                    ),
+                                    msgAntes = d.msgAntes,
+                                    msgHoje = d.msgHoje,
+                                    msgDepois = d.msgDepois,
+                                ).also { rascunhoConfig = it },
                                 aoVoltar = { tela = Tela.INICIO },
                                 aoSalvar = { gravar() },
                                 aoAviso = { aviso = it },
@@ -1344,21 +1411,21 @@ fun TelaForm(
     topoPadding: Dp,
     scrollState: androidx.compose.foundation.ScrollState,
     editando: Int,
+    rascunho: RascunhoAluno,
     aoVoltar: () -> Unit,
     aoSalvar: (Aluno) -> Unit,
     aoExcluir: () -> Unit,
     aoAviso: (AvisoCartao) -> Unit,
 ) {
     val existente = dados.alunos.getOrNull(editando)
-    var nome by remember(editando, dados) { mutableStateOf(existente?.nome ?: "") }
-    var resp by remember(editando, dados) { mutableStateOf(existente?.resp ?: "") }
-    var whats by remember(editando, dados) { mutableStateOf(existente?.whats ?: "") }
-    var curso by remember(editando, dados) { mutableStateOf(existente?.curso ?: CURSO_BASICA) }
-    var dia by remember(editando, dados) { mutableStateOf((existente?.dia ?: 10).toString()) }
-    var inicio by remember(editando, dados) {
-        mutableStateOf(existente?.inicio?.ifEmpty { chaveMes(LocalDate.now()) }
-            ?: chaveMes(LocalDate.now()))
-    }
+    // Campos ligados ao rascunho guardado fora da tela: sair e voltar
+    // mantem o digitado, sem gravar sozinho.
+    var nome by rascunho::nome
+    var resp by rascunho::resp
+    var whats by rascunho::whats
+    var curso by rascunho::curso
+    var dia by rascunho::dia
+    var inicio by rascunho::inicio
     var cursoAberto by remember { mutableStateOf(false) }
     var inicioAberto by remember { mutableStateOf(false) }
 
@@ -1677,19 +1744,16 @@ fun TelaConfig(
     dados: Dados,
     topoPadding: Dp,
     scrollState: androidx.compose.foundation.ScrollState,
+    rascunho: RascunhoConfig,
     aoVoltar: () -> Unit,
     aoSalvar: () -> Unit,
     aoAviso: (AvisoCartao) -> Unit,
 ) {
-    var valorBasica by remember(dados) {
-        mutableStateOf(formatarValorCampo(dados.valores[CURSO_BASICA] ?: 150.0))
-    }
-    var valorAvancada by remember(dados) {
-        mutableStateOf(formatarValorCampo(dados.valores[CURSO_AVANCADA] ?: 200.0))
-    }
-    var msgAntes by remember(dados) { mutableStateOf(dados.msgAntes) }
-    var msgHoje by remember(dados) { mutableStateOf(dados.msgHoje) }
-    var msgDepois by remember(dados) { mutableStateOf(dados.msgDepois) }
+    var valorBasica by rascunho::valorBasica
+    var valorAvancada by rascunho::valorAvancada
+    var msgAntes by rascunho::msgAntes
+    var msgHoje by rascunho::msgHoje
+    var msgDepois by rascunho::msgDepois
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
     Column(
         Modifier
