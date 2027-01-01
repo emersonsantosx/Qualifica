@@ -1,8 +1,9 @@
-name: Compilar APK
+name: Compilar APK Kotlin
 
 on:
   push:
-    branches: [ main, master, 'ajuste/apk-**' ]
+    branches: [ kotlin ]
+  workflow_dispatch:
 
 jobs:
   build:
@@ -17,14 +18,10 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Configurar Node.js
-        uses: actions/setup-node@v5
+      - name: Configurar Gradle
+        uses: gradle/actions/setup-gradle@v5
         with:
-          node-version: '22'
-          package-manager-cache: false
-
-      - name: Instalar Cordova
-        run: npm install -g cordova@13.0.0
+          gradle-version: '8.11.1'
 
       - name: Garantir o Android 16 (API 36) no SDK
         run: |
@@ -33,82 +30,42 @@ jobs:
           yes | "$SDKMANAGER" --licenses > /dev/null || true
           "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
 
-      - name: Criar e preparar o projeto
+      - name: Preparar as logos originais
         run: |
-          cordova create projeto com.emery.qualifica "Qualifica"
-          cd projeto
-          rm -rf www/*
-          cp ../index.html www/index.html
-          cp ../config.xml .
-          if [ -f ../icon.png.b64 ]; then base64 -d ../icon.png.b64 > ../icon.png; fi
-          cp ../icon.png .
-          pip install --quiet pillow
-          mkdir -p ../res/icon/android
-          python3 -c "from PIL import Image; im=Image.open('../icon.png'); [im.resize((n,n), Image.LANCZOS).save(f'../res/icon/android/icon-{d}.png') for d,n in [('ldpi',36),('mdpi',48),('hdpi',72),('xhdpi',96),('xxhdpi',144),('xxxhdpi',192)]]"
-          python3 - <<'PYEOF'
-          from PIL import Image
-          import os
-          src=Image.open('../icon.png').convert('RGB').crop((111,112,911,912))
-          px=src.load(); out=Image.new('RGBA',src.size,(255,255,255,0)); op=out.load()
-          for yy in range(src.height):
-           for xx in range(src.width):
-            r,g,b=px[xx,yy]; op[xx,yy]=(255,255,255,max(0,min(255,int((720-(r+g+b))/3))))
-          for d,n in [('mdpi',24),('hdpi',36),('xhdpi',48),('xxhdpi',72),('xxxhdpi',96)]:
-           os.makedirs(f'../res/drawable-{d}',exist_ok=True)
-           out.resize((n,n),Image.LANCZOS).save(f'../res/drawable-{d}/ic_stat_qualifica.png')
-          PYEOF
-          cp -r ../res res
-          cordova platform add android@15.1.0
+          cd kotlin/app/src/main/res/drawable-nodpi
+          for f in *.png.b64; do base64 -d "$f" > "${f%.b64}"; done
+          ls -la
 
-      - name: Usar o espelho do Maven Central
-        run: |
-          ESPELHO="https://maven-central.storage-download.googleapis.com/maven2/"
-          ARQUIVOS=$(grep -rlF --include='*.gradle' 'mavenCentral()' projeto/platforms/android)
-          sed -i "s|mavenCentral()|maven { url '$ESPELHO' }; mavenCentral()|g" $ARQUIVOS
-          grep -rnF --include='*.gradle' "$ESPELHO" projeto/platforms/android
+      - name: Rodar os testes
+        working-directory: kotlin
+        run: gradle :app:testDebugUnitTest --stacktrace
 
-      - name: Guardar os downloads do Gradle
-        uses: actions/cache@v5
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-android-15.1.0-qualifica-v1
+      - name: Compilar o APK
+        working-directory: kotlin
+        run: gradle :app:assembleRelease --stacktrace
 
-      - name: Compilar APK de Debug
-        run: |
-          cd projeto
-          for i in 1 2 3 4; do
-            cordova build android --debug && exit 0
-            echo "Tentativa $i falhou"
-            if [ $i -lt 4 ]; then echo "Esperando para tentar de novo..."; sleep $((i * 45)); fi
-          done
-          exit 1
-
-      - name: Assinar o APK
+      - name: Assinar o APK com a chave fixa
         id: assinatura
         env:
           CHAVE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           CHAVE_SENHA: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-        run: bash tools/assinar-apk.sh projeto/platforms/android/app/build/outputs/apk/debug/app-debug.apk
-
-      - name: Conferir o APK
         run: |
-          APK=projeto/platforms/android/app/build/outputs/apk/debug/app-debug.apk
-          AAPT=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)aapt2
-          VERSAO=$(grep -oP '<widget[^>]* version="\K[^"]+' config.xml)
-          echo "VERSAO=$VERSAO" >> "$GITHUB_ENV"
-          "$AAPT" dump badging "$APK" > selo.txt
+          APK=$(find kotlin/app/build/outputs/apk/release -name '*.apk' | head -1)
+          cp "$APK" qualifica-v2.0.0.apk
+          bash kotlin/tools/assinar-apk.sh qualifica-v2.0.0.apk
+
+      - name: Conferir pacote e versao
+        run: |
+          AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt | sort -V | tail -1)
+          "$AAPT" dump badging qualifica-v2.0.0.apk > selo.txt
           grep -E "^package:|^application-label:" selo.txt
           grep -q "name='com.emery.qualifica'" selo.txt
-          grep -q "versionName='$VERSAO'" selo.txt
+          grep -q "versionName='2.0.0'" selo.txt
           grep -qx "application-label:'Qualifica'" selo.txt
-          grep -q "targetSdkVersion:'36'" selo.txt
-          unzip -l "$APK" | grep -F " assets/www/index.html"
-          cp "$APK" "qualifica-v$VERSAO.apk"
 
-      - name: Publicar o APK
-        uses: actions/upload-artifact@v4
+      - name: Guardar o APK
+        uses: actions/upload-artifact@v6
         with:
-          name: qualifica-v${{ env.VERSAO }}
-          path: qualifica-v${{ env.VERSAO }}.apk
+          name: qualifica-kotlin-v2.0.0
+          path: qualifica-v2.0.0.apk
+          
