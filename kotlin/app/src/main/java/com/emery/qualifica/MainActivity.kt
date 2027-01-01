@@ -106,7 +106,6 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusGroup
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
@@ -238,6 +237,7 @@ fun Modifier.bloquearToque(): Modifier = this.pointerInput(Unit) {
 // Teclado e barra de navegacao sem duplicar: o inset do teclado ja
 // inclui a area da barra, somar os dois levantava cartao e botao +
 // uma barra inteira acima do teclado. Uniao pega o maior dos dois.
+@Composable
 fun Modifier.paddingTecladoENavegacao(): Modifier =
     windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
 
@@ -299,8 +299,8 @@ fun Modifier.pressionavel(
 
 // Camada modal aberta isola o fundo: TalkBack nao le nem alcanca o
 // que esta atras (clearAndSetSemantics) e o foco de teclado nao
-// entra no fundo (focusGroup com canFocus desligado vale para o
-// grupo inteiro). Sem modal, nenhum dos dois entra na cadeia.
+// entra no fundo (focusProperties com canFocus desligado vale
+// para o grupo inteiro). Sem modal, nenhum dos dois entra na cadeia.
 // Servico de acessibilidade ativo (TalkBack, acesso por interruptor):
 // so entao o foco programatico entra no modal e o aviso nao some
 // sozinho. Para o toque comum, focar o primeiro item desenhava o
@@ -313,7 +313,6 @@ fun acessibilidadeAtiva(ctx: android.content.Context): Boolean =
 fun Modifier.isolarFundoModal(ativo: Boolean): Modifier =
     if (ativo) {
         this.clearAndSetSemantics { }
-            .focusGroup()
             .focusProperties { canFocus = false }
     } else {
         this
@@ -685,8 +684,9 @@ fun AppQualifica(
     }
     val foco = LocalFocusManager.current
     val densidade = LocalDensity.current
-    val tecladoAberto by remember(densidade) {
-        derivedStateOf { WindowInsets.ime.getBottom(densidade) > 0 }
+    val insetsTeclado = WindowInsets.ime
+    val tecladoAberto by remember(densidade, insetsTeclado) {
+        derivedStateOf { insetsTeclado.getBottom(densidade) > 0 }
     }
 
     // Aviso novo substitui o anterior SEM chamar o aoDescartar dele:
@@ -4003,7 +4003,7 @@ fun BotaoSeta(
     ) {
         TextoQualifica(
             texto, 24, FontWeight.Bold,
-            Modifier.clearAndSetSemantics { },
+            modifier = Modifier.clearAndSetSemantics { },
         )
     }
 }
@@ -4738,13 +4738,14 @@ fun PrimeiraVez(
             .statusBarsPadding()
             .paddingTecladoENavegacao(),
     ) {
+    val alturaTela = maxHeight
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
     ) {
     Column(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = maxHeight)
+            .heightIn(min = alturaTela)
             .padding(28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
