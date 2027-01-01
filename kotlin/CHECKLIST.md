@@ -262,3 +262,38 @@ tocado.
   silenciosa, vazio condicional, alvos e alturas corrigidos
 - [ ] Teclado aciona botoes com anel de foco, camadas modais isolam
   fundo para TalkBack/teclado, animacoes nao repetem ao rolar
+
+## Quinta passada (2027-01-01, mesma 2.0.0): build, manifesto e testes
+
+Frente build/manifesto/testes. Mesma versao, mesma identidade.
+
+- [ ] Workflow novo com actions/cache v5 (Node 24, igual as outras
+  actions; a v4 era a unica ainda em Node 20 forcado)
+- [ ] CI verde com o workflow novo colado: testes, release R8,
+  assinatura com a chave fixa, selo e zipalign 16 KB
+- [ ] Teste no aparelho do APK dessa passada antes de ir para o
+  aparelho do pai, com backup exportado antes de instalar por cima
+
+### Dados, migracao e avisos (quinta passada)
+- [ ] Teto de 450 alarmes, mais proximos primeiro, sem excecao;
+  cancelamento so dos ids que sairam
+- [ ] Formulario com a mesma regra exata de leitura (WhatsApp 10/11,
+  tetos de campo) e gravar conferindo round-trip antes de tocar
+  no arquivo
+- [ ] Arquivo proprio fora do padrao recupera o que der pela
+  leitura tolerante, com copia corrompida guardada
+- [ ] Migracao: origem sem alunos nao encerra a busca na outra;
+  aluno novo nao encerra recuperacao pendente em silencio
+- [ ] Chave de aviso com dia e curso; canal bloqueado ganha
+  cartao; WhatsApp Business reserva; backup com BOM aceito;
+  escrita atomica com reserva; exportacao limpa temporario
+
+### Interface (quinta passada)
+- [ ] Tocar fora fecha gaveta, aviso e cartao de nome
+- [ ] Reabrir tela na saida nao reaproveita formulario anterior
+- [ ] Teclado encolhe a rolagem e nao cobre campo focado;
+  voltar fecha teclado tambem na primeira vez
+- [ ] TalkBack diz de quem e cada acao; foco so com
+  acessibilidade ativa; aviso nao some sozinho com ela
+- [ ] Blur so da faixa do cabecalho; animacoes na camada
+  grafica sem recompor a cada quadro
