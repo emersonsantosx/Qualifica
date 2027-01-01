@@ -57,6 +57,9 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.offset
@@ -206,6 +209,12 @@ fun Modifier.consumirToque(): Modifier = this.pointerInput(Unit) {
     }
 }
 
+// Teclado e barra de navegacao sem duplicar: o inset do teclado ja
+// inclui a area da barra, somar os dois levantava cartao e botao +
+// uma barra inteira acima do teclado. Uniao pega o maior dos dois.
+fun Modifier.paddingTecladoENavegacao(): Modifier =
+    windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+
 // Pressao igual ao button:active do antigo: encolhe para 0,98 em
 // 120 ms, sem ripple. Vai antes de clip/background na cadeia para
 // encolher o botao inteiro, nao so o conteudo. O clickable ja e
@@ -298,21 +307,23 @@ fun Modifier.subirAoEntrar(
     duracaoMs: Int = 500,
     chave: String? = null,
 ): Modifier {
-    var entrou by remember {
-        mutableStateOf(chave != null && chave in jaEntrouNaSessao)
+    // Chaveado pela chave: trocar de mes no historico reusa a
+    // composicao da linha e, sem chave, a animacao do mes novo nao
+    // acontecia nem era registrada. Animatable novo nasce no
+    // inicio; animateFloatAsState herdaria o valor final e so
+    // daria um mergulho curto em vez da subida.
+    val jaViu = chave != null && chave in jaEntrouNaSessao
+    val alfa = remember(chave) { Animatable(if (jaViu) 1f else 0f) }
+    val sobe = remember(chave) { Animatable(if (jaViu) 0f else 16f) }
+    LaunchedEffect(chave) {
+        if (!jaViu) {
+            if (atrasoMs > 0) delay(atrasoMs.toLong())
+            val curva = CubicBezierEasing(0.2f, 0.8f, 0.3f, 1f)
+            launch { alfa.animateTo(1f, tween(duracaoMs, easing = curva)) }
+            sobe.animateTo(0f, tween(duracaoMs, easing = curva))
+            if (chave != null) jaEntrouNaSessao.add(chave)
+        }
     }
-    LaunchedEffect(Unit) {
-        if (!entrou && atrasoMs > 0) delay(atrasoMs.toLong())
-        entrou = true
-        if (chave != null) jaEntrouNaSessao.add(chave)
-    }
-    val curva = CubicBezierEasing(0.2f, 0.8f, 0.3f, 1f)
-    val alfa = animateFloatAsState(
-        if (entrou) 1f else 0f, tween(duracaoMs, easing = curva), label = "subirAlfa",
-    )
-    val sobe = animateFloatAsState(
-        if (entrou) 0f else 16f, tween(duracaoMs, easing = curva), label = "subirY",
-    )
     // Estado lido na fase de desenho: a cascata nao recompoe o
     // cartao a cada quadro, so redesenha a camada.
     return this.graphicsLayer {
@@ -2271,8 +2282,7 @@ fun BotaoNovo(modifier: Modifier, aoClicar: () -> Unit) {
                 role = Role.Button
                 contentDescription = "Novo aluno"
             }
-            .imePadding()
-            .navigationBarsPadding()
+            .paddingTecladoENavegacao()
             .padding(end = 20.dp, bottom = 24.dp)
             .size(62.dp)
             .shadow(
@@ -2439,19 +2449,33 @@ fun TelaInicio(
         }.map { it.first }.sortedBy { ordem[it.third.tipo] }
     }
 
+    // Busca fixa desce o tanto que falta para ficar logo abaixo do
+    // cabecalho: a lista rola por baixo do cabecalho (blur de
+    // verdade, como o sticky antigo) e o stickyHeader sozinho
+    // grudaria no topo da tela, escondido atras dele. Antes o
+    // padding de topo na lista recortava o conteudo abaixo do
+    // cabecalho e o blur gravava so fundo solido.
+    val densidadeInicio = LocalDensity.current
+    val topoPx = with(densidadeInicio) { topoPadding.toPx() }
+    val traducaoBusca = remember(listaState, topoPx) {
+        derivedStateOf {
+            val deslocItem = listaState.layoutInfo.visibleItemsInfo
+                .firstOrNull { it.index == 1 }?.offset
+            if (deslocItem == null) {
+                0f
+            } else {
+                (topoPx - deslocItem).coerceIn(0f, topoPx)
+            }
+        }
+    }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
     LazyColumn(
         // widthIn antes de preencher: teto de 560 dp de verdade.
-        // Padding de topo na propria lista (nao so no contentPadding):
-        // o stickyHeader gruda no topo da area da lista, entao sem
-        // isto a busca fixa ficava escondida atras do cabecalho e
-        // intocavel. Posicao inicial igual a de antes, sem salto.
         Modifier.widthIn(max = 560.dp).fillMaxSize().imePadding()
-            .padding(horizontal = 18.dp)
-            .padding(top = topoPadding),
+            .padding(horizontal = 18.dp),
         state = listaState,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            top = 14.dp,
+            top = topoPadding + 14.dp,
             bottom = 110.dp,
         ),
     ) {
@@ -2463,6 +2487,10 @@ fun TelaInicio(
                     .fillMaxWidth()
                     .semantics(mergeDescendants = true) {
                         role = Role.Button
+                        // Recebi/Desfazer muda o resumo: TalkBack
+                        // anuncia o novo total sem tirar o foco do
+                        // cartao do aluno.
+                        liveRegion = LiveRegionMode.Polite
                         contentDescription =
                             "Recebido em " +
                                 nomeMes(YearMonth.from(hoje)) + ": " +
@@ -2609,7 +2637,9 @@ fun TelaInicio(
         // e o teclado sobrevivem a rolagem da lista.
         stickyHeader {
             Box(
-                Modifier.fillMaxWidth().background(Fundo)
+                Modifier.fillMaxWidth()
+                    .graphicsLayer { translationY = traducaoBusca.value }
+                    .background(Fundo)
                     .padding(vertical = 6.dp),
             ) {
                 OutlinedTextField(
@@ -2733,14 +2763,15 @@ fun Stat(numero: Int, rotulo: String, cor: Color, modifier: Modifier, atrasoMs: 
 @Composable
 fun Chip(texto: String, ativo: Boolean, aoClicar: () -> Unit) {
     // transition: all .22s do antigo, alvo de toque de 48 dp com o
-    // visual do chip centrado dentro.
-    val fundo by animateColorAsState(
+    // visual do chip centrado dentro. Cores lidas no desenho: a
+    // transicao nao recompoe o chip a cada quadro.
+    val fundo = animateColorAsState(
         if (ativo) Marinho else Color.White, tween(220), label = "chipFundo",
     )
-    val corTexto by animateColorAsState(
+    val corTexto = animateColorAsState(
         if (ativo) Color.White else Color(0xFF475569), tween(220), label = "chipTexto",
     )
-    val corBorda by animateColorAsState(
+    val corBorda = animateColorAsState(
         if (ativo) Marinho else Color(0xFFE2E8F0), tween(220), label = "chipBorda",
     )
     Box(
@@ -2756,11 +2787,28 @@ fun Chip(texto: String, ativo: Boolean, aoClicar: () -> Unit) {
         Box(
             Modifier
                 .clip(RoundedCornerShape(99.dp))
-                .background(fundo)
-                .border(1.dp, corBorda, RoundedCornerShape(99.dp))
+                .drawBehind {
+                    drawRect(fundo.value)
+                    val larguraBorda = 1.dp.toPx()
+                    drawRoundRect(
+                        color = corBorda.value,
+                        topLeft = Offset(larguraBorda / 2, larguraBorda / 2),
+                        size = androidx.compose.ui.geometry.Size(
+                            size.width - larguraBorda,
+                            size.height - larguraBorda,
+                        ),
+                        cornerRadius = CornerRadius(
+                            size.height / 2f,
+                            size.height / 2f,
+                        ),
+                        style = Stroke(width = larguraBorda),
+                    )
+                }
                 .padding(horizontal = 15.dp, vertical = 9.dp),
         ) {
-            TextoQualifica(texto, 13, FontWeight.Bold, corTexto)
+            // Texto le a cor animada na composicao: so ele, nao o
+            // chip inteiro com fundo e borda.
+            TextoQualifica(texto, 13, FontWeight.Bold, corTexto.value)
         }
     }
 }
@@ -2778,21 +2826,28 @@ fun CartaoAluno(
 ) {
     // Atraso negativo: fora dos primeiros visiveis, entra direto.
     // Quem ja entrou nesta sessao nao repete a cascata ao rolar.
-    var entrou by remember {
+    // Chaveado pelo aluno: editar troca o objeto (chave nova) e a
+    // chave precisa ser registrada, senao rolar para longe e
+    // voltar repetia a cascata do aluno editado.
+    var entrou by remember(chaveSessao) {
         mutableStateOf(atrasoAnimacao < 0 || chaveSessao in jaEntrouNaSessao)
     }
-    LaunchedEffect(Unit) {
-        if (!entrou && atrasoAnimacao > 0) delay(atrasoAnimacao.toLong())
-        entrou = true
+    val alfa = remember(chaveSessao) {
+        Animatable(if (entrou) 1f else 0f)
+    }
+    val sobe = remember(chaveSessao) {
+        Animatable(if (entrou) 0f else 16f)
+    }
+    LaunchedEffect(chaveSessao) {
+        if (!entrou) {
+            if (atrasoAnimacao > 0) delay(atrasoAnimacao.toLong())
+            entrou = true
+            val curva = CubicBezierEasing(0.2f, 0.8f, 0.3f, 1f)
+            launch { alfa.animateTo(1f, tween(450, easing = curva)) }
+            sobe.animateTo(0f, tween(450, easing = curva))
+        }
         jaEntrouNaSessao.add(chaveSessao)
     }
-    val curva = CubicBezierEasing(0.2f, 0.8f, 0.3f, 1f)
-    val alfa = animateFloatAsState(
-        if (entrou) 1f else 0f, tween(450, easing = curva), label = "aluno",
-    )
-    val sobe = animateFloatAsState(
-        if (entrou) 0f else 16f, tween(450, easing = curva), label = "sobe",
-    )
     Column(
         Modifier
             .fillMaxWidth()
@@ -2898,20 +2953,23 @@ fun Selo(status: Status, chaveSessao: String = "") {
     // pop do antigo: scale(.7) e fade em 350 ms com overshoot,
     // de novo quando o status muda, como o render recriava o selo.
     val chaveSelo = chaveSessao + "-selo-" + status.texto
-    var entrou by remember(status.texto) {
-        mutableStateOf(chaveSelo in jaEntrouNaSessao)
+    // Animatable chaveado: status novo (Recebi) estoura de novo e
+    // aluno editado registra a chave nova, sem repetir ao rolar.
+    val jaViuSelo = chaveSelo in jaEntrouNaSessao
+    val escalaSelo = remember(chaveSelo) {
+        Animatable(if (jaViuSelo) 1f else 0.7f)
     }
-    LaunchedEffect(status.texto) {
-        entrou = true
+    val alfaSelo = remember(chaveSelo) {
+        Animatable(if (jaViuSelo) 1f else 0f)
+    }
+    LaunchedEffect(chaveSelo) {
+        if (!jaViuSelo) {
+            val curvaPop = CubicBezierEasing(0.2f, 0.9f, 0.3f, 1.4f)
+            launch { escalaSelo.animateTo(1f, tween(350, easing = curvaPop)) }
+            alfaSelo.animateTo(1f, tween(350, easing = curvaPop))
+        }
         jaEntrouNaSessao.add(chaveSelo)
     }
-    val curvaPop = CubicBezierEasing(0.2f, 0.9f, 0.3f, 1.4f)
-    val escalaSelo = animateFloatAsState(
-        if (entrou) 1f else 0.7f, tween(350, easing = curvaPop), label = "seloEscala",
-    )
-    val alfaSelo = animateFloatAsState(
-        if (entrou) 1f else 0f, tween(350, easing = curvaPop), label = "seloAlfa",
-    )
     Box(
         Modifier
             .graphicsLayer {
@@ -3033,9 +3091,8 @@ fun TelaForm(
             // Teclado encolhe a area de rolagem (imePadding antes do
             // scroll): campo focado sobe para cima do teclado em vez
             // de ficar atras dele com a rolagem so ganhando respiro.
-            .imePadding()
+            .paddingTecladoENavegacao()
             .verticalScroll(scrollState)
-            .navigationBarsPadding()
             .padding(horizontal = 18.dp)
             .padding(top = topoPadding + 22.dp, bottom = 22.dp),
     ) {
@@ -3144,7 +3201,15 @@ fun TelaForm(
         val densidadeMes = LocalDensity.current
         val estadoMeses = remember(aberturaMenuMes, inicio, mesesInicio) {
             val indice = mesesInicio.indexOfFirst { chaveMes(it) == inicio }
-            val alturaItemPx = with(densidadeMes) { 48.dp.roundToPx() }
+            // Fonte grande deixa o item mais alto que os 48 dp
+            // minimos: sem isto o menu abria antes do mes escolhido.
+            val alturaItemDp = maxOf(
+                48f,
+                24f * densidadeMes.fontScale + 16f,
+            )
+            val alturaItemPx = with(densidadeMes) {
+                alturaItemDp.dp.roundToPx()
+            }
             ScrollState(initial = (indice - 1).coerceAtLeast(0) * alturaItemPx)
         }
         val mesInicio = runCatching { YearMonth.parse(inicio) }.getOrNull()
@@ -3306,8 +3371,7 @@ fun TelaHistorico(
             .widthIn(max = 560.dp)
             .fillMaxSize()
             .navigationBarsPadding()
-            .padding(horizontal = 18.dp)
-            .padding(top = topoPadding),
+            .padding(horizontal = 18.dp),
     ) {
         // Titulo e seletor de mes dentro da lista: em altura
         // pequena (paisagem, fonte grande) rolam junto em vez de
@@ -3315,7 +3379,13 @@ fun TelaHistorico(
         LazyColumn(
             Modifier.weight(1f),
             state = listaState,
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 16.dp),
+            // Conteudo rola por baixo do cabecalho, blur de verdade
+            // igual ao formulario: padding fora da lista recortava
+            // tudo abaixo dele e o desfoque gravava fundo solido.
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                top = topoPadding,
+                bottom = 16.dp,
+            ),
         ) {
             item {
                 TextoQualifica(
@@ -3465,13 +3535,22 @@ fun TelaConfig(
     aoSalvar: () -> Boolean,
     aoAviso: (AvisoCartao) -> Unit,
 ) {
+    // Retrato da abertura para a reserva: importar backup com as
+    // configuracoes abertas zera o rascunho e troca os dados, e sem
+    // congelar os campos trocavam para os valores importados no
+    // meio da saida da tela.
+    val dadosCongelados = remember { dados }
     val rascunhoEfetivo = rascunho ?: remember {
         RascunhoConfig(
-            valorBasica = formatarValorCampo(dados.valores[CURSO_BASICA] ?: 150.0),
-            valorAvancada = formatarValorCampo(dados.valores[CURSO_AVANCADA] ?: 200.0),
-            msgAntes = dados.msgAntes,
-            msgHoje = dados.msgHoje,
-            msgDepois = dados.msgDepois,
+            valorBasica = formatarValorCampo(
+                dadosCongelados.valores[CURSO_BASICA] ?: 150.0,
+            ),
+            valorAvancada = formatarValorCampo(
+                dadosCongelados.valores[CURSO_AVANCADA] ?: 200.0,
+            ),
+            msgAntes = dadosCongelados.msgAntes,
+            msgHoje = dadosCongelados.msgHoje,
+            msgDepois = dadosCongelados.msgDepois,
         )
     }
     var valorBasica by rascunhoEfetivo::valorBasica
@@ -3487,9 +3566,8 @@ fun TelaConfig(
             .fillMaxSize()
             // Igual ao formulario: teclado encolhe a rolagem e o
             // campo focado (mensagens no fim) nao fica atras dele.
-            .imePadding()
+            .paddingTecladoENavegacao()
             .verticalScroll(scrollState)
-            .navigationBarsPadding()
             .padding(horizontal = 18.dp)
             .padding(top = topoPadding + 22.dp, bottom = 22.dp),
     ) {
@@ -3612,7 +3690,9 @@ fun Gaveta(
     AnimatedVisibility(
         visible = aberta,
         enter = fadeIn(tween(250)),
-        exit = fadeOut(tween(250)),
+        // Saida de 300 ms igual ao deslize do painel: com 250 o veu
+        // sumia antes e o toque atravessava nos ultimos 50 ms.
+        exit = fadeOut(tween(300)),
     ) {
         // Veu consome o toque ate o fim da saida; so fecha se aberta.
         // consumirToque fora do detector: dentro, ele comia a subida
@@ -3690,6 +3770,7 @@ fun Gaveta(
                         "Valores por curso e texto de cobrança"
                     },
                     aberta && !importando, aoConfig, focoPrimeiroItem,
+                    esmaecido = importando,
                 )
                 ItemMenu(
                     "↓", "Exportar backup",
@@ -3698,7 +3779,7 @@ fun Gaveta(
                         importando -> "Aguarde a importação terminar"
                         else -> "Salvar os alunos em um arquivo"
                     },
-                    aberta && !ocupado, aoExportar,
+                    aberta && !ocupado, aoExportar, esmaecido = ocupado,
                 )
                 ItemMenu(
                     "↑", "Importar backup",
@@ -3707,7 +3788,7 @@ fun Gaveta(
                         exportando -> "Aguarde a exportação terminar"
                         else -> "Recuperar alunos de um arquivo"
                     },
-                    aberta && !ocupado, aoImportar,
+                    aberta && !ocupado, aoImportar, esmaecido = ocupado,
                 )
                 TextoQualifica(
                     "Os dados ficam salvos neste celular. Faça backup de vez em " +
@@ -3729,12 +3810,16 @@ fun ItemMenu(
     ativa: Boolean,
     aoClicar: () -> Unit,
     foco: FocusRequester? = null,
+    // Esmaecer so por ocupacao: fechar a gaveta desativa os itens
+    // para o toque, mas eles nao podem apagar de repente no meio
+    // do deslize de saida.
+    esmaecido: Boolean = false,
 ) {
     Row(
         Modifier
             .fillMaxWidth()
             .padding(bottom = 10.dp)
-            .alpha(if (ativa) 1f else 0.45f)
+            .alpha(if (esmaecido) 0.45f else 1f)
             .semantics(mergeDescendants = true) {
                 role = Role.Button
                 if (!ativa) disabled()
@@ -3814,7 +3899,7 @@ fun CartaoAviso(
             },
     )
     BoxWithConstraints(
-        Modifier.fillMaxSize().navigationBarsPadding().imePadding(),
+        Modifier.fillMaxSize().paddingTecladoENavegacao(),
         contentAlignment = Alignment.BottomCenter,
     ) {
         // Altura maxima com rolagem do texto: aviso longo ou fonte
@@ -3958,7 +4043,7 @@ fun CartaoEditarNome(
             },
     )
     BoxWithConstraints(
-        Modifier.fillMaxSize().navigationBarsPadding().imePadding(),
+        Modifier.fillMaxSize().paddingTecladoENavegacao(),
         contentAlignment = Alignment.BottomCenter,
     ) {
         val alturaMaxima = maxHeight * 0.85f
@@ -4098,8 +4183,7 @@ fun PrimeiraVez(
             .semantics { paneTitle = "Como você se chama?" }
             .consumirToque()
             .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding(),
+            .paddingTecladoENavegacao(),
     ) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
