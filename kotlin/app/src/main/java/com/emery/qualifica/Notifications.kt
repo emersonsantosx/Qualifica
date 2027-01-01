@@ -57,12 +57,59 @@ data class Aviso(
 // WhatsApp (dois cursos, dias diferentes) nao podem dividir a chave,
 // senao o receiver valida o aviso de um pelo pagamento e pelo
 // vencimento do outro e o registro de ja avisado cala o segundo.
-// "|" dentro de nome ou curso vira "/" para nao quebrar a leitura
-// das partes (mes e momento sao as duas ultimas).
+// "|" dentro de nome ou curso e escapado (nao vira "/": "Ana|Maria"
+// e "Ana/Maria" sao cadastros diferentes), quebra de linha tambem,
+// para a chave voltar igual das preferencias. Nome e curso comuns
+// nao mudam, entao o registro de ja avisado continua valendo.
+private fun escaparParteChave(texto: String): String =
+    semSurrogateSolto(texto.trim())
+        .replace("%", "%25")
+        .replace("|", "%7C")
+        .replace("\n", "%0A")
+        .replace("\r", "%0D")
+
 private fun chaveAviso(a: Aluno, mes: YearMonth, momento: Int): String =
-    a.nome.replace("|", "/") + "|" + a.whats.filter { it.isDigit() } +
-        "|" + a.dia + "|" + a.curso.replace("|", "/") + "|" +
+    escaparParteChave(a.nome) + "|" +
+        // Numero nacional normalizado: "(91) 99999-9999",
+        // "+55 91 99999-9999" e digito de outro alfabeto sao o
+        // mesmo cadastro e dividem a chave, sem aviso duplicado
+        // ao so mudar a formatacao do campo.
+        (digitosWhats(a.whats) ?: digitosNormalizados(a.whats)) +
+        "|" + a.dia + "|" + escaparParteChave(a.curso) + "|" +
         chaveMes(mes) + "|" + momento
+
+// Aviso entregue atrasado ja disse o que os momentos seguintes
+// diriam: o de 3 dias antes chegando no dia ou depois, e o do dia
+// chegando depois, nao podem gerar um segundo aviso igual logo em
+// seguida pelo lembrete perdido ou pelo alarme seguinte. As chaves
+// extras entram no registro de ja avisado; aviso no horario certo
+// nao gera extra e os tres momentos continuam separados.
+fun chavesExtrasAvisoAtrasado(
+    a: Aluno,
+    mes: YearMonth,
+    momento: Int,
+    hoje: LocalDate,
+): List<String> {
+    val venc = dataVencimento(a, mes)
+    val extras = mutableListOf<String>()
+    if (momento == 0 && !hoje.isBefore(venc)) {
+        extras.add(chaveAviso(a, mes, 1))
+    }
+    if (momento <= 1 && hoje.isAfter(venc)) {
+        extras.add(chaveAviso(a, mes, 2))
+    }
+    return extras
+}
+
+// Lembrete perdido de muita gente de uma vez: o sistema guarda so
+// dezenas de notificacoes por aplicativo e descarta o resto em
+// silencio. Mostrar tudo de uma vez registraria como avisado quem
+// nunca apareceu; o excedente fica para a proxima abertura, ainda
+// dentro da janela do lembrete.
+const val MAX_LEMBRETES_POR_VEZ = 40
+
+fun limitarLembretesPerdidos(avisos: List<Aviso>): List<Aviso> =
+    avisos.take(MAX_LEMBRETES_POR_VEZ)
 
 // Titulo e texto pelo dia real em que o aviso aparece, nao pelo dia em
 // que foi agendado: aviso entregue atrasado (aparelho desligado, virada
@@ -389,32 +436,33 @@ private fun intentRenovacao(ctx: Context): PendingIntent {
 // encerrava a cadeia e o horizonte nunca mais rolava sem abrir o
 // aplicativo. Com dados legiveis e nenhum aluno, o reagendamento
 // completo cancela a renovacao pela lista de ids.
-private fun agendarRenovacao(ctx: Context) {
-    runCatching {
-        val am = ctx.getSystemService(AlarmManager::class.java)
-            ?: return
-        val millis = quandoRenovacao()
-            .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-        val pi = intentRenovacao(ctx)
-        try {
-            if (podeAlarmeExato(ctx)) {
-                am.setExactAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP,
-                    millis,
-                    pi,
-                )
-            } else {
-                am.setAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP,
-                    millis,
-                    pi,
-                )
-            }
-        } catch (e: SecurityException) {
-            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, pi)
+// Diz se a renovacao ficou agendada: quem reagenda nao limpa a
+// pendencia se a cadeia do horizonte nao foi garantida.
+private fun agendarRenovacao(ctx: Context): Boolean = runCatching {
+    val am = ctx.getSystemService(AlarmManager::class.java)
+        ?: return@runCatching false
+    val millis = quandoRenovacao()
+        .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+    val pi = intentRenovacao(ctx)
+    try {
+        if (podeAlarmeExato(ctx)) {
+            am.setExactAndAllowWhileIdle(
+                AlarmManager.RTC_WAKEUP,
+                millis,
+                pi,
+            )
+        } else {
+            am.setAndAllowWhileIdle(
+                AlarmManager.RTC_WAKEUP,
+                millis,
+                pi,
+            )
         }
+    } catch (e: SecurityException) {
+        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, pi)
     }
-}
+    true
+}.getOrDefault(false)
 
 // Mostra e diz se mostrou de verdade: quem chama so registra como
 // avisado quando retorna true.
@@ -476,8 +524,13 @@ fun agendarAvisos(ctx: Context, dados: Dados) {
         // Tenta as acoes atuais e a intent sem acao das versoes
         // anteriores, para alarme antigo nao sobreviver a atualizacao.
         val prefs = prefsAvisos(ctx)
-        val anteriores = (prefs.getStringSet("ids", emptySet())
-            ?: emptySet()).mapNotNull { it.toIntOrNull() }.toSet()
+        // Tipo torto nas preferencias nao pode calar todos os
+        // avisos para sempre: sem a lista antiga, agenda a nova
+        // por cima e o receiver valida qualquer orfao que restar.
+        val anteriores = runCatching {
+            prefs.getStringSet("ids", emptySet()) ?: emptySet()
+        }.getOrDefault(emptySet())
+            .mapNotNull { it.toIntOrNull() }.toSet()
         for (id in anteriores - ids.toSet()) {
             for (acao in listOf<String?>(ACAO_AVISO, ACAO_RENOVAR, null)) {
                 val intent = Intent(ctx, AvisoReceiver::class.java)
@@ -532,21 +585,35 @@ fun agendarAvisos(ctx: Context, dados: Dados) {
                 false
             }
         }
-        prefs.edit()
+        // Falha em qualquer parte (lista de ids nao gravada,
+        // renovacao recusada, teto de alarmes no meio) mantem a
+        // pendencia: limpar assim mesmo fingia que todos os avisos
+        // ficaram agendados e ninguem tentava de novo.
+        var completo = prefs.edit()
             .putStringSet("ids", ids.map { it.toString() }.toSet())
             .commit()
         // Renovacao primeiro: mesmo se o teto barrar avisos, o
         // horizonte continua rolando sem abrir o aplicativo.
-        if (dados.alunos.isNotEmpty()) {
-            agendarRenovacao(ctx)
+        if (dados.alunos.isNotEmpty() && !agendarRenovacao(ctx)) {
+            completo = false
         }
         for (aviso in novos) {
-            if (!agendarUm(aviso.quando, intentAviso(ctx, aviso))) break
+            if (!agendarUm(aviso.quando, intentAviso(ctx, aviso))) {
+                completo = false
+                break
+            }
         }
-        limparReagendamentoPendente(ctx)
+        if (completo) {
+            limparReagendamentoPendente(ctx)
+        } else {
+            marcarReagendamentoPendente(ctx)
+        }
         // Lembrete do aviso que passou com o aparelho desligado, uma
         // vez so, e so registra como avisado se a notificacao saiu.
-        for (perdido in avisosPerdidos(dados, jaAvisados = jaAvisados(ctx))) {
+        val perdidos = limitarLembretesPerdidos(
+            avisosPerdidos(dados, jaAvisados = jaAvisados(ctx)),
+        )
+        for (perdido in perdidos) {
             if (mostrarAviso(ctx, perdido)) {
                 registrarAvisado(ctx, perdido.chave)
             }
@@ -558,8 +625,39 @@ fun agendarAvisos(ctx: Context, dados: Dados) {
     }
 }
 
+
+// Ler o arquivo, validar e reagendar centenas de alarmes nao roda
+// na thread principal do receiver: com a trava ocupada por uma
+// importacao, esperar nela travava a tela e arriscava ANR. O
+// goAsync mantem o processo vivo ate terminar, igual ao retorno
+// sincrono, so que fora da thread principal.
+private fun BroadcastReceiver.executarForaDaPrincipal(
+    bloco: () -> Unit,
+) {
+    val pendente = goAsync()
+    try {
+        Thread {
+            try {
+                bloco()
+            } finally {
+                pendente.finish()
+            }
+        }.start()
+    } catch (e: Exception) {
+        try {
+            bloco()
+        } finally {
+            pendente.finish()
+        }
+    }
+}
+
 class AvisoReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
+        executarForaDaPrincipal { tratar(ctx, intent) }
+    }
+
+    private fun tratar(ctx: Context, intent: Intent) {
         // Leitura, validacao, mostrar, registrar e reagendar sob a
         // trava unica: importar ou gravar em outra thread no meio
         // nao mostra aviso de aluno que saiu, nao duplica o lembrete
@@ -638,6 +736,15 @@ class AvisoReceiver : BroadcastReceiver() {
                     )
                     if (mostrarAviso(ctx, aviso)) {
                         registrarAvisado(ctx, chave)
+                        // Aviso entregue atrasado ja disse o dos
+                        // momentos seguintes: registra as chaves
+                        // extras para o lembrete perdido e o alarme
+                        // seguinte nao repetirem o mesmo aviso.
+                        for (extra in chavesExtrasAvisoAtrasado(
+                            aluno, mes, momento, LocalDate.now(),
+                        )) {
+                            registrarAvisado(ctx, extra)
+                        }
                     }
                 }
             }
@@ -655,6 +762,10 @@ class AvisoReceiver : BroadcastReceiver() {
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
+        executarForaDaPrincipal { tratar(ctx, intent) }
+    }
+
+    private fun tratar(ctx: Context, intent: Intent) {
         // Receiver exportado: so as acoes do manifesto reagendam.
         val acoes = setOf(
             Intent.ACTION_BOOT_COMPLETED,
@@ -680,6 +791,10 @@ class BootReceiver : BroadcastReceiver() {
 // exato, sem esperar a proxima abertura.
 class AlarmeExatoReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
+        executarForaDaPrincipal { tratar(ctx, intent) }
+    }
+
+    private fun tratar(ctx: Context, intent: Intent) {
         // Receiver exportado: so a acao do manifesto reagenda.
         if (intent.action !=
             "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED"

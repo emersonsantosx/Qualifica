@@ -791,4 +791,216 @@ class QualificaTest {
         assertEquals(31, diaSalvar("31"))
         assertEquals(31, diaSalvar("99"))
     }
+
+    @Test
+    fun mensagemSingularNaoMutaCadastroNemModelo() {
+        val d = Dados()
+        val a = Aluno(
+            "Ana", "em 1 dias", "91999999999", CURSO_BASICA, 10,
+            "2027-01",
+        )
+        // 1 dia: singular no modelo, responsavel intacto.
+        val umDia = mensagemCobranca(d, a, LocalDate.of(2027, 1, 9))
+        assertTrue(umDia.startsWith("Olá, em 1 dias!"))
+        assertTrue(umDia.contains("vence em 1 dia, no dia 10/01"))
+        // Modelo personalizado com {dias} dias tambem singulariza.
+        d.msgAntes = "faltam {dias} dias, {nome}"
+        assertEquals(
+            "faltam 1 dia, em 1 dias",
+            mensagemCobranca(d, a, LocalDate.of(2027, 1, 9)),
+        )
+        // Com outro numero, texto literal do modelo nao muda.
+        d.msgAntes = "em 1 dias ou em {dias} dias"
+        assertEquals(
+            "em 1 dias ou em 3 dias",
+            mensagemCobranca(d, a, LocalDate.of(2027, 1, 7)),
+        )
+    }
+
+    @Test
+    fun whatsEstrangeiroNaoViraNumeroBrasileiro() {
+        // +1 com 11 digitos viraria DDD 14 e cobraria outra pessoa:
+        // nao envia, mas o cadastro continua legivel no backup.
+        assertTrue(whatsValido("+1 415 555 0132"))
+        assertEquals("", numeroWhats("+1 415 555 0132"))
+        assertTrue(whatsValido("+55 91 99999-9999"))
+        // Valor e iniciais com texto colado de outro aplicativo.
+        assertEquals(150.0, parseValor("\u0661\u0665\u0660"), 0.001)
+        assertEquals("AM", iniciais("ana\tmaria"))
+        assertEquals("AM", iniciais("ana\u00A0maria"))
+    }
+
+    @Test
+    fun valorTortoNaoViraNaNNemResumo() {
+        val d = Dados()
+        d.valores[CURSO_BASICA] = Double.NaN
+        d.valores[CURSO_AVANCADA] = 220.0
+        assertEquals(220.0, valorDoAluno(d, aluno(10)), 0.001)
+        d.valores[CURSO_AVANCADA] = Double.POSITIVE_INFINITY
+        assertEquals(0.0, valorDoAluno(d, aluno(10)), 0.001)
+        assertTrue(
+            mensagemCobranca(d, aluno(10), LocalDate.of(2027, 1, 7))
+                .contains("R$ 0,00"),
+        )
+    }
+
+    @Test
+    fun pagoQueNaoETextoNaoRecusaBackupInteiro() {
+        val d = dadosDeJson(
+            """{"alunos":[{"nome":"Ana","whats":"91999999999","dia":5,""" +
+                """"pagos":{"2027-01":null,"2026-12":123,""" +
+                """"2026-11":true,"2026-10":"2026-10-05T12:00:00Z"}}]}""",
+        )!!
+        assertEquals(1, d.alunos.size)
+        assertEquals(setOf("2026-10"), d.alunos[0].pagos.keys)
+    }
+
+    @Test
+    fun surrogateSoltoNaoQuebraArquivoNemVoltaTrocado() {
+        assertEquals(
+            "\uD83D\uDE00",
+            semSurrogateSolto("\uD83D\uDE00"),
+        )
+        val d = Dados()
+        d.alunos.add(
+            Aluno(
+                "\uD800Ana", "", "91999999999", CURSO_BASICA, 5,
+                "2027-01",
+            ),
+        )
+        val json = dadosParaJson(d)
+        assertFalse(json.contains('\uD800'))
+        val lido = dadosDeJson(json)!!
+        assertEquals("\uFFFDAna", lido.alunos[0].nome)
+        // Ida e volta de novo nao muda mais nada.
+        assertEquals(
+            "\uFFFDAna",
+            dadosDeJson(dadosParaJson(lido))!!.alunos[0].nome,
+        )
+    }
+
+    @Test
+    fun reservaRecuperaArquivoQueSumiuNoMeioDaEscrita() {
+        val pasta = java.io.File.createTempFile("qualifica", "")
+        pasta.delete()
+        pasta.mkdirs()
+        try {
+            val destino = java.io.File(pasta, "qualifica-dados.json")
+            val reserva = java.io.File(
+                pasta, "qualifica-dados.json.bak",
+            )
+            reserva.writeText("{\"alunos\":[]}")
+            assertTrue(recuperarReservaSeFaltar(destino))
+            assertEquals("{\"alunos\":[]}", destino.readText())
+            // Com o principal presente, a reserva nao passa por cima.
+            reserva.writeText("velho")
+            assertFalse(recuperarReservaSeFaltar(destino))
+            assertEquals("{\"alunos\":[]}", destino.readText())
+        } finally {
+            pasta.listFiles()?.forEach { it.delete() }
+            pasta.delete()
+        }
+    }
+
+    @Test
+    fun gravacaoNaoPassaDoTetoDeLeitura() {
+        // "a" com acento sao 2 bytes em UTF-8: o teto e em bytes,
+        // igual ao da leitura do arquivo proprio.
+        val acento = "\u00E1".toByteArray(Charsets.UTF_8)
+        assertFalse(bytesCabemNoArquivo(acento, limite = 1))
+        assertTrue(bytesCabemNoArquivo(acento, limite = 2))
+        assertFalse(bytesCabemNoArquivo(ByteArray(101), limite = 100))
+    }
+
+    @Test
+    fun chaveAvisoDistingueEscapeEIgualaFormatacao() {
+        // "Ana|Maria" e "Ana/Maria" nao dividem a chave.
+        val d = Dados()
+        d.alunos.add(
+            Aluno(
+                "Ana|Maria", "", "91999999999", CURSO_BASICA, 10,
+                "2027-01",
+            ),
+        )
+        d.alunos.add(
+            Aluno(
+                "Ana/Maria", "", "91999999999", CURSO_BASICA, 10,
+                "2027-01",
+            ),
+        )
+        val distintos = avisosPara(d, LocalDateTime.of(2027, 1, 1, 0, 0))
+            .filter { it.mes == "2027-01" && it.momento == 1 }
+        assertEquals(2, distintos.size)
+        // Mesmo numero com outra formatacao e o mesmo cadastro:
+        // um aviso por momento, sem duplicar.
+        val e = Dados()
+        e.alunos.add(
+            Aluno(
+                "Ana", "", "(91) 99999-9999", CURSO_BASICA, 10,
+                "2027-01",
+            ),
+        )
+        e.alunos.add(
+            Aluno(
+                "Ana", "", "+55 91 99999-9999", CURSO_BASICA, 10,
+                "2027-01",
+            ),
+        )
+        val janeiro = avisosPara(e, LocalDateTime.of(2027, 1, 1, 0, 0))
+            .filter { it.mes == "2027-01" }
+        assertEquals(3, janeiro.size)
+    }
+
+    @Test
+    fun avisoEntregueAtrasadoNaoDuplicaOSeguinte() {
+        val a = aluno(10, inicio = "2027-01")
+        val mes = YearMonth.of(2027, 1)
+        // No horario certo nenhum extra: os tres momentos seguem.
+        assertTrue(
+            chavesExtrasAvisoAtrasado(
+                a, mes, 0, LocalDate.of(2027, 1, 7),
+            ).isEmpty(),
+        )
+        assertTrue(
+            chavesExtrasAvisoAtrasado(
+                a, mes, 1, LocalDate.of(2027, 1, 10),
+            ).isEmpty(),
+        )
+        // 3 dias antes chegando no dia cobre o aviso do dia;
+        // chegando depois cobre o dia e o de vencida.
+        assertEquals(
+            1,
+            chavesExtrasAvisoAtrasado(
+                a, mes, 0, LocalDate.of(2027, 1, 10),
+            ).size,
+        )
+        assertEquals(
+            2,
+            chavesExtrasAvisoAtrasado(
+                a, mes, 0, LocalDate.of(2027, 1, 11),
+            ).size,
+        )
+        // Aviso do dia entregue no dia seguinte cobre o lembrete
+        // perdido de vencida, sem segunda notificacao igual.
+        val extras = chavesExtrasAvisoAtrasado(
+            a, mes, 1, LocalDate.of(2027, 1, 11),
+        ).toSet()
+        val d = Dados()
+        d.alunos.add(a)
+        assertTrue(
+            avisosPerdidos(
+                d, LocalDateTime.of(2027, 1, 11, 9, 0), extras,
+            ).isEmpty(),
+        )
+    }
+
+    @Test
+    fun lembretePerdidoTemTetoPorVez() {
+        val muitos = (1..50).map {
+            Aviso(it, "titulo", "texto", LocalDateTime.of(2027, 1, 11, 6, 0))
+        }
+        val limitados = limitarLembretesPerdidos(muitos)
+        assertEquals(MAX_LEMBRETES_POR_VEZ, limitados.size)
+        assertEquals(1, limitados.first().id)
+    }
 }

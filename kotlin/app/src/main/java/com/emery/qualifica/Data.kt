@@ -98,10 +98,28 @@ fun naoComecou(a: Aluno, hoje: LocalDate = LocalDate.now()): Boolean {
     return YearMonth.from(hoje) < inicio
 }
 
+// Digitos de outro alfabeto (colados de outro aplicativo) viram o
+// digito comum equivalente; o resto do texto fica como esta.
+fun digitosParaAscii(texto: String): String = buildString(texto.length) {
+    for (c in texto) {
+        if (c.isDigit()) {
+            val n = Character.getNumericValue(c)
+            if (n in 0..9) append(n) else append(c)
+        } else {
+            append(c)
+        }
+    }
+}
+
+// So os digitos do texto, ja normalizados para 0 a 9.
+fun digitosNormalizados(texto: String): String =
+    digitosParaAscii(texto).filter { it in '0'..'9' }
+
 fun parseValor(v: String): Double {
     // Espaco comum, tab e espaco inquebravel de texto colado nao
-    // podem zerar um valor legivel como "R$ 1.500,00".
-    val texto = v.filterNot {
+    // podem zerar um valor legivel como "R$ 1.500,00". Digito de
+    // outro alfabeto tambem le, igual ao WhatsApp.
+    val texto = digitosParaAscii(v).filterNot {
         it.isWhitespace() || it == '\u00A0' || it == '\u202F'
     }.removePrefix("R$").removePrefix("r$")
     // "1.500,00" usa ponto de milhar; "150.50" usa ponto decimal.
@@ -116,8 +134,14 @@ fun parseValor(v: String): Double {
     return valor.coerceIn(0.0, MAX_VALOR)
 }
 
+// Valor torto em memoria (NaN, infinito, negativo) nao pode virar
+// "R$ NaN" na mensagem nem NaN no resumo: cai para o outro curso
+// ou para zero, igual a leitura do arquivo.
 fun valorDoAluno(dados: Dados, a: Aluno): Double =
-    dados.valores[a.curso] ?: dados.valores[CURSO_BASICA] ?: 0.0
+    listOf(a.curso, CURSO_BASICA, CURSO_AVANCADA)
+        .firstNotNullOfOrNull { curso ->
+            dados.valores[curso]?.takeIf { it.isFinite() && it >= 0 }
+        } ?: 0.0
 
 fun fmtValor(v: Double): String =
     "R$ " + String.format(PT_BR, "%,.2f", v)
@@ -188,6 +212,16 @@ fun mensagemCobranca(dados: Dados, a: Aluno, hoje: LocalDate = LocalDate.now()):
         dif == 0L -> dados.msgHoje
         else -> dados.msgDepois
     }
+    // Singular so no modelo e so quando e 1 dia de verdade:
+    // substituir "em 1 dias" depois da troca mutava texto vindo do
+    // cadastro (responsavel chamado "em 1 dias") e texto literal do
+    // modelo mesmo com outro numero de dias.
+    val modeloSingular = if (kotlin.math.abs(dif) == 1L) {
+        Regex("""\{dias\}(\s+)dias\b""")
+            .replace(modelo) { "{dias}" + it.groupValues[1] + "dia" }
+    } else {
+        modelo
+    }
     // Substituicao em uma passagem so: texto vindo do cadastro que
     // contenha "{valor}" ou "{dias}" nao e substituido de novo.
     val substituicoes = mapOf(
@@ -197,9 +231,9 @@ fun mensagemCobranca(dados: Dados, a: Aluno, hoje: LocalDate = LocalDate.now()):
         "dias" to kotlin.math.abs(dif).toString(),
     )
     return Regex("""\{(nome|valor|vencimento|dias)\}""")
-        .replace(modelo) { substituicoes.getValue(it.groupValues[1]) }
-        .replace("em 1 dias", "em 1 dia")
-        .replace("há 1 dias", "há 1 dia")
+        .replace(modeloSingular) {
+            substituicoes.getValue(it.groupValues[1])
+        }
 }
 
 // Digitos nacionais (DDD + numero) ou null se nao for numero brasileiro
@@ -209,14 +243,7 @@ fun mensagemCobranca(dados: Dados, a: Aluno, hoje: LocalDate = LocalDate.now()):
 fun digitosWhats(whats: String): String? {
     // Digito de outro alfabeto (colado de outro aplicativo) vira o
     // digito comum equivalente: o wa.me so aceita 0 a 9.
-    val digitos = StringBuilder()
-    for (c in whats) {
-        if (c.isDigit()) {
-            val n = Character.getNumericValue(c)
-            if (n in 0..9) digitos.append(n)
-        }
-    }
-    var dig = digitos.toString()
+    var dig = digitosNormalizados(whats)
     // 0055 e o mesmo codigo do pais discado com zeros na frente.
     if (dig.startsWith("0055")) dig = dig.drop(4)
     if (dig.length in 12..13 && dig.startsWith("55")) dig = dig.drop(2)
@@ -227,11 +254,25 @@ fun whatsValido(whats: String): Boolean = digitosWhats(whats) != null
 
 // Numero para o wa.me, com pais. Vazio quando o numero e invalido:
 // quem chama confere whatsValido antes de abrir o WhatsApp.
-fun numeroWhats(whats: String): String =
-    digitosWhats(whats)?.let { "55$it" }.orEmpty()
+// "+" explicito de outro pais nao e DDD brasileiro: "+1 415..."
+// tem 11 digitos e viraria o numero de outra pessoa no Brasil,
+// entao nao abre cobranca. O cadastro em si continua valido na
+// leitura e no backup: aluno antigo com numero assim nao some
+// do aplicativo, so nao envia para quem nao deve.
+fun numeroWhats(whats: String): String {
+    val dig = digitosNormalizados(whats)
+    if (whats.trim().startsWith("+") &&
+        !dig.startsWith("55") && !dig.startsWith("0055")
+    ) {
+        return ""
+    }
+    return digitosWhats(whats)?.let { "55$it" }.orEmpty()
+}
 
 fun iniciais(nome: String): String =
-    nome.split(" ").filter { it.isNotEmpty() }
+    // Tab, quebra de linha e espaco inquebravel colados separam
+    // nome e sobrenome igual ao espaco comum.
+    nome.split(Regex("[\\s\\u00A0]+")).filter { it.isNotEmpty() }
         .take(2)
         .joinToString("") { parte ->
             String(Character.toChars(parte.codePointAt(0)))
@@ -240,34 +281,68 @@ fun iniciais(nome: String): String =
 
 // ---- JSON: mesmo esquema do backup, ida e volta sem perder campo ----
 
+// Metade de emoji solta (backup editado na mao com "\ud800", texto
+// colado quebrado) nao sobrevive a gravacao em UTF-8: o arquivo
+// voltava com caractere trocado em silencio. Vira o caractere de
+// substituicao ja na serializacao, e o que a tela le depois e o
+// mesmo que foi gravado.
+fun semSurrogateSolto(texto: String): String {
+    if (texto.none { it.isSurrogate() }) return texto
+    val saida = StringBuilder(texto.length)
+    var i = 0
+    while (i < texto.length) {
+        val c = texto[i]
+        when {
+            c.isHighSurrogate() && i + 1 < texto.length &&
+                texto[i + 1].isLowSurrogate() -> {
+                saida.append(c).append(texto[i + 1])
+                i += 2
+            }
+            c.isSurrogate() -> {
+                saida.append('\uFFFD')
+                i++
+            }
+            else -> {
+                saida.append(c)
+                i++
+            }
+        }
+    }
+    return saida.toString()
+}
+
 fun dadosParaJson(d: Dados): String {
     val o = JSONObject()
-    d.nomeUsuario?.let { o.put("nomeUsuario", it) }
+    d.nomeUsuario?.let { o.put("nomeUsuario", semSurrogateSolto(it)) }
     val valores = JSONObject()
     // JSONObject recusa NaN e infinito lancando excecao: valor assim
     // vira zero, que a leitura ja trata caindo para o outro curso ou
     // para o padrao, em vez de derrubar gravar e exportar.
-    for ((k, v) in d.valores) valores.put(k, if (v.isFinite()) v else 0.0)
+    for ((k, v) in d.valores) {
+        valores.put(semSurrogateSolto(k), if (v.isFinite()) v else 0.0)
+    }
     o.put("valores", valores)
     o.put(
         "msgs",
         JSONObject()
-            .put("antes", d.msgAntes)
-            .put("hoje", d.msgHoje)
-            .put("depois", d.msgDepois),
+            .put("antes", semSurrogateSolto(d.msgAntes))
+            .put("hoje", semSurrogateSolto(d.msgHoje))
+            .put("depois", semSurrogateSolto(d.msgDepois)),
     )
     val alunos = org.json.JSONArray()
     for (a in d.alunos) {
         val pagos = JSONObject()
-        for ((k, v) in a.pagos) pagos.put(k, v)
+        for ((k, v) in a.pagos) {
+            pagos.put(semSurrogateSolto(k), semSurrogateSolto(v))
+        }
         alunos.put(
             JSONObject()
-                .put("nome", a.nome)
-                .put("resp", a.resp)
-                .put("whats", a.whats)
-                .put("curso", a.curso)
+                .put("nome", semSurrogateSolto(a.nome))
+                .put("resp", semSurrogateSolto(a.resp))
+                .put("whats", semSurrogateSolto(a.whats))
+                .put("curso", semSurrogateSolto(a.curso))
                 .put("dia", a.dia)
-                .put("inicio", a.inicio)
+                .put("inicio", semSurrogateSolto(a.inicio))
                 .put("pagos", pagos),
         )
     }
@@ -410,7 +485,10 @@ fun dadosDeJson(texto: String): Dados? {
             val chaves = pj.keys()
             while (chaves.hasNext()) {
                 val k = chaves.next()
-                val quando = pj.opt(k) as? String ?: return null
+                // Pago que nao e texto (null, numero) cai fora igual
+                // ao instante ilegivel: um campo torto nao pode
+                // recusar o backup inteiro com todos os alunos.
+                val quando = pj.opt(k) as? String ?: continue
                 // So instante valido em mes legivel marca pago, ja
                 // normalizado para UTC.
                 val normalizado = normalizarInstante(quando)

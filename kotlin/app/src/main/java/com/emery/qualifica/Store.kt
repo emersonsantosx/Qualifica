@@ -117,6 +117,18 @@ private fun copiarAtomico(origem: File, destino: File) {
     }
 }
 
+// Se o processo morreu no meio da reserva da escrita atomica
+// (destino antigo ja renomeado para .bak, novo ainda nao entrou),
+// o arquivo principal some mas os alunos continuam na reserva:
+// volta com ela em vez de abrir vazio e gravar por cima depois.
+// Com o principal presente, a reserva e so resto antigo e fica.
+fun recuperarReservaSeFaltar(destino: File): Boolean {
+    if (destino.exists()) return false
+    val reserva = File(destino.parentFile, destino.name + ".bak")
+    if (!reserva.isFile) return false
+    return reserva.renameTo(destino)
+}
+
 // Teto de leitura do arquivo proprio, bem acima do uso real (backup
 // importado tem 5 MiB e a migracao 10 milhoes de caracteres): arquivo
 // gigante plantado ou restaurado nao pode estourar a memoria nem
@@ -125,6 +137,7 @@ const val LIMITE_DADOS_BYTES = 16 * 1024 * 1024
 
 fun carregarDados(ctx: Context): Dados? = synchronized(travaDados) {
     val f = arquivoDados(ctx)
+    runCatching { recuperarReservaSeFaltar(f) }
     if (!f.exists()) return@synchronized null
     fun guardarCopiaCorrompida() {
         // Arquivo ilegivel nao some em silencio: guarda copia antes
@@ -171,6 +184,21 @@ private val handlerAvisos =
     android.os.Handler(android.os.Looper.getMainLooper())
 private var reagendamentoPendente: Runnable? = null
 
+// Geracao do reagendamento agrupado, so mexida sob a trava: a
+// tarefa atrasada roda fora da thread principal e, se outra
+// gravacao entrou no meio, a copia velha nao reagenda por cima
+// da lista nova.
+private var geracaoReagendamento = 0L
+
+// O que grava tem que caber no teto de leitura da proxima
+// abertura: os tetos por campo somados (2000 alunos, 600 pagos
+// cada) passam dos 16 MiB, e gravar assim faria todos os alunos
+// sumirem na abertura seguinte. Recusar mantem o arquivo anterior.
+fun bytesCabemNoArquivo(
+    bytes: ByteArray,
+    limite: Int = LIMITE_DADOS_BYTES,
+): Boolean = bytes.size <= limite
+
 // Grava e reagenda os avisos. O reagendamento comum e agrupado em
 // 600 ms, como o Cordova fazia, mas a pendencia fica gravada antes: se
 // o processo morrer no meio, a proxima abertura ou o boot reagenda.
@@ -187,19 +215,36 @@ fun gravarDados(ctx: Context, dados: Dados, imediato: Boolean = false) {
         if (!jsonGravavel(json)) {
             throw IOException("dados fora do padrao de leitura")
         }
+        val bytes = json.toByteArray(Charsets.UTF_8)
+        if (!bytesCabemNoArquivo(bytes)) {
+            throw IOException("dados acima do teto de leitura")
+        }
         escreverAtomico(arquivoDados(ctx)) { saida ->
-            saida.write(json.toByteArray(Charsets.UTF_8))
+            saida.write(bytes)
         }
         marcarReagendamentoPendente(ctx)
+        geracaoReagendamento++
+        val geracao = geracaoReagendamento
         reagendamentoPendente?.let { handlerAvisos.removeCallbacks(it) }
         reagendamentoPendente = null
         if (imediato) {
             agendarAvisos(ctx, dados)
         } else {
             val tarefa = Runnable {
-                synchronized(travaDados) {
-                    agendarAvisos(ctx, dadosDeJson(json) ?: dados)
-                }
+                // Reagendar centenas de alarmes nao roda na thread
+                // da tela: a copia serializada ja esta pronta e a
+                // geracao impede a copia velha de passar por cima
+                // de uma gravacao mais nova que entrou no meio.
+                Thread {
+                    synchronized(travaDados) {
+                        if (geracao == geracaoReagendamento) {
+                            agendarAvisos(
+                                ctx,
+                                dadosDeJson(json) ?: dados,
+                            )
+                        }
+                    }
+                }.start()
             }
             reagendamentoPendente = tarefa
             handlerAvisos.postDelayed(tarefa, 600)
