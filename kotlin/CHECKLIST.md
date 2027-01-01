@@ -378,3 +378,8 @@ Frente build/manifesto/testes. Mesma versao, mesma identidade.
   Compartilhar nao some sozinho; titulos como heading
 - [ ] Cascata registrada ao iniciar; FAB dentro da coluna de
   560 dp; validacao especifica nome/WhatsApp/estrangeiro
+
+## Nona passada (2027-01-01, mesma 2.0.0): dados e interface aplicados
+- [x] Dados (ee513d7): exportacao recusada nao trava importar/exportar; recuperacao nao avisa nem encerra busca pelos proprios adotados e grava antes de anunciar; migracao inicial agenda aviso; gravar/carregar/reagendar fora da thread da tela, retorno so reagenda com permissao mudada ou pendencia; poda preserva pagamento recem-marcado; copia corrompida so se mudou; configuracoes sem arredondar valor importado; exportar anuncia nome real e so substitui backup apos confirmar; resumo/historico/comparativo com regra unica de pago; locale, dia 31 em fevereiro e emoji seguro. 8 testes novos.
+- [x] Interface (b0cb789): transicao bloqueia toque e toque duplo em Voltar nao cai no +; salvar configuracoes checa antes de mutar; rascunho congelado na saida ao importar; carencia de 450 ms tambem em Compartilhar/Fechar/Entendi; nome vazio com erro inline; sem autocorrecao em busca/nome/primeira vez; busca com espacos, historico heading e anuncio de mes, insets da gaveta, barras claras sobre Bem-vindo, Next nas configuracoes, cascata, gaveta RTL, pilula de importar/exportar fora da gaveta.
+- [ ] CI verde e teste no Samsung desta passada; nenhum APK enviado sem perguntar antes.
