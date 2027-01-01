@@ -329,3 +329,29 @@ Frente build/manifesto/testes. Mesma versao, mesma identidade.
   dados congelados na abertura
 - [ ] Busca sem acento uma vez por dados; animacoes na camada
   grafica; fidelidade de tamanhos/tracking do CSS antigo
+
+### Dados, migracao e avisos (setima passada)
+- [ ] Reserva .bak orfa restaurada quando o principal falta;
+  gravar recusa passar do teto de leitura de 16 MiB
+- [ ] Falha de agendamento mantem a pendencia; ids de alarmes
+  protegidos contra tipo torto nas prefs
+- [ ] Aviso atrasado nao duplica o lembrete perdido; perdido
+  em massa com teto de 40 por vez
+- [ ] Chave de aviso com escape de verdade e numero nacional
+  normalizado; receivers fora da thread principal (goAsync)
+- [ ] Singular de {dias} dias so no modelo e com 1 dia;
+  WhatsApp estrangeiro nao vira numero brasileiro
+- [ ] Pago nao-texto cai fora sem recusar o backup; surrogate
+  solto ida e volta estavel; valor torto nao vira R$ NaN
+
+### Interface (setima passada)
+- [ ] Conteudo rola por baixo do cabecalho no inicio e no
+  historico; busca fixa grudada abaixo dele e tocavel
+- [ ] Insets do teclado sem somar a barra de navegacao duas
+  vezes (uniao dos insets)
+- [ ] Gaveta nao apaga os itens ao fechar; veu sai em 300 ms
+  igual ao painel
+- [ ] Animacoes de entrada chaveadas por sessao/mes/aluno;
+  configuracoes com retrato congelado na saida ao importar
+- [ ] Menu de primeiro vencimento em fonte grande; chip sem
+  recompor a cada quadro; hero como live region do TalkBack
