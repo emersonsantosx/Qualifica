@@ -348,4 +348,56 @@ class QualificaTest {
         assertEquals(0, r.ativos)
         assertEquals(0.0, r.recebido, 0.001)
     }
+
+    @Test
+    fun avisoUmDiaDepoisNaoCruzaMes() {
+        val d = Dados()
+        d.alunos.add(aluno(31, inicio = "2027-01"))
+        val avisos = avisosPara(d, LocalDateTime.of(2027, 1, 1, 0, 0))
+        // Vence 31/01: 3 dias antes e no dia avisam, 1 dia depois cairia
+        // em fevereiro e nao avisa, para nao contradizer a tela do mes novo.
+        assertTrue(avisos.any { it.quando == LocalDateTime.of(2027, 1, 28, 6, 0) })
+        assertTrue(avisos.any { it.quando == LocalDateTime.of(2027, 1, 31, 6, 0) })
+        assertTrue(avisos.none { it.quando == LocalDateTime.of(2027, 2, 1, 6, 0) })
+    }
+
+    @Test
+    fun avisoPerdidoLembraUmaVezSo() {
+        val d = Dados()
+        d.alunos.add(aluno(10, inicio = "2027-01"))
+        // Aparelho desligado no dia e no dia seguinte de manha: ao abrir
+        // as 9h do dia 11, o aviso de vencida lembra uma vez.
+        val agora = LocalDateTime.of(2027, 1, 11, 9, 0)
+        val perdidos = avisosPerdidos(d, agora)
+        assertEquals(1, perdidos.size)
+        assertEquals("Mensalidade vencida", perdidos[0].titulo)
+        // Ja avisado nao repete.
+        assertTrue(avisosPerdidos(d, agora, setOf(perdidos[0].chave)).isEmpty())
+        // Pago nao lembra.
+        d.alunos[0].pagos["2027-01"] = "2027-01-11T08:00:00Z"
+        assertTrue(avisosPerdidos(d, agora).isEmpty())
+        // Aviso velho demais nao ressuscita dias depois.
+        val d2 = Dados()
+        d2.alunos.add(aluno(10, inicio = "2027-01"))
+        assertTrue(avisosPerdidos(d2, LocalDateTime.of(2027, 1, 20, 9, 0)).isEmpty())
+    }
+
+    @Test
+    fun importacaoTemLimiteDeTamanho() {
+        val pequeno = lerBackupLimitado(
+            java.io.ByteArrayInputStream("{\"alunos\":[]}".toByteArray()),
+            limite = 100,
+        )
+        assertEquals("{\"alunos\":[]}", pequeno)
+        var estourou = false
+        try {
+            lerBackupLimitado(
+                java.io.ByteArrayInputStream(ByteArray(200)),
+                limite = 100,
+            )
+        } catch (e: IllegalStateException) {
+            estourou = true
+        }
+        assertTrue(estourou)
+    }
 }

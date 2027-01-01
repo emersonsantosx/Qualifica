@@ -3,6 +3,7 @@ package com.emery.qualifica
 import android.content.Context
 import android.webkit.WebView
 import java.io.File
+import java.io.InputStream
 
 // Dados guardados em arquivo proprio, no mesmo JSON do backup. Na primeira
 // abertura depois de instalar por cima do Cordova, tenta migrar o
@@ -14,6 +15,18 @@ import java.io.File
 private const val ARQUIVO = "qualifica-dados.json"
 
 fun arquivoDados(ctx: Context): File = File(ctx.filesDir, ARQUIVO)
+
+// Marcador de migracao concluida: depois que migrou (ou que ja havia
+// arquivo proprio), dado antigo nao ressuscita se o arquivo atual sumir
+// ou corromper. So migra na primeira vez de verdade.
+fun migracaoConcluida(ctx: Context): Boolean =
+    ctx.getSharedPreferences("migracao", Context.MODE_PRIVATE)
+        .getBoolean("concluida", false)
+
+fun marcarMigracaoConcluida(ctx: Context) {
+    ctx.getSharedPreferences("migracao", Context.MODE_PRIVATE)
+        .edit().putBoolean("concluida", true).commit()
+}
 
 fun carregarDados(ctx: Context): Dados? {
     val f = arquivoDados(ctx)
@@ -40,31 +53,81 @@ private val handlerAvisos =
     android.os.Handler(android.os.Looper.getMainLooper())
 private var reagendamentoPendente: Runnable? = null
 
-fun gravarDados(ctx: Context, dados: Dados) {
+// Grava e reagenda os avisos. O reagendamento comum e agrupado em
+// 600 ms, como o Cordova fazia, mas a pendencia fica gravada antes: se
+// o processo morrer no meio, a proxima abertura ou o boot reagenda.
+// Excluir e marcar pago/desfazer reagendam na hora (imediato), porque
+// aviso de aluno excluido ou ja pago nao pode disparar.
+fun gravarDados(ctx: Context, dados: Dados, imediato: Boolean = false) {
     val f = arquivoDados(ctx)
     val tmp = File(ctx.filesDir, "$ARQUIVO.tmp")
-    tmp.writeText(dadosParaJson(dados))
+    tmp.outputStream().use { saida ->
+        saida.write(dadosParaJson(dados).toByteArray(Charsets.UTF_8))
+        saida.flush()
+        runCatching { saida.fd.sync() }
+    }
     if (!tmp.renameTo(f)) {
         tmp.copyTo(f, overwrite = true)
         tmp.delete()
     }
-    // Reagendar cancela e recria todos os alarmes; agrupar gravacoes
-    // seguidas em 600 ms, como o Cordova fazia, evita travar a tela.
+    marcarReagendamentoPendente(ctx)
     reagendamentoPendente?.let { handlerAvisos.removeCallbacks(it) }
-    val tarefa = Runnable { agendarAvisos(ctx, dados) }
-    reagendamentoPendente = tarefa
-    handlerAvisos.postDelayed(tarefa, 600)
+    reagendamentoPendente = null
+    if (imediato) {
+        agendarAvisos(ctx, dados)
+    } else {
+        val tarefa = Runnable { agendarAvisos(ctx, dados) }
+        reagendamentoPendente = tarefa
+        handlerAvisos.postDelayed(tarefa, 600)
+    }
 }
 
-// Le o localStorage antigo. Chama aoMigrar com os dados ou null. Nao apaga
-// nada da origem: se algo der errado, o backup importavel continua sendo
-// a rede de seguranca, como combinado antes de instalar por cima.
-fun migrarDoCordova(ctx: Context, aoMigrar: (Dados?, Boolean) -> Unit) {
+// Copia de seguranca dos dados atuais antes de importar um backup por
+// cima: se o arquivo importado nao era o esperado, o anterior continua
+// guardado no aparelho.
+fun guardarCopiaAntesImportar(ctx: Context) {
+    val f = arquivoDados(ctx)
+    if (f.exists()) {
+        f.copyTo(
+            File(ctx.filesDir, "qualifica-dados.antes-importar.json"),
+            overwrite = true,
+        )
+    }
+}
+
+// Backup tem teto de tamanho: arquivo gigante nao e backup do Qualifica
+// e nao pode travar nem estourar a memoria na importacao.
+const val LIMITE_BACKUP_BYTES = 5 * 1024 * 1024
+
+fun lerBackupLimitado(entrada: InputStream, limite: Int = LIMITE_BACKUP_BYTES): String {
+    val saida = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(64 * 1024)
+    while (true) {
+        val lidos = entrada.read(buffer)
+        if (lidos < 0) break
+        if (saida.size() + lidos > limite) {
+            throw IllegalStateException("backup grande demais")
+        }
+        saida.write(buffer, 0, lidos)
+    }
+    return saida.toString(Charsets.UTF_8.name())
+}
+
+// Le o localStorage antigo. Chama aoMigrar com os dados, se a leitura foi
+// confirmada e quantos cadastros antigos ficaram de fora na leitura
+// tolerante. Nao apaga nada da origem: se algo der errado, o backup
+// importavel continua sendo a rede de seguranca, como combinado antes
+// de instalar por cima.
+//
+// Erro de JavaScript nao e localStorage vazio: o script responde com
+// sentinela (__VAZIO__, __DADOS__ ou __ERRO__) dentro de try/catch, e
+// erro nao grava vazio nem encerra a migracao.
+fun migrarDoCordova(ctx: Context, aoMigrar: (Dados?, Boolean, Int) -> Unit) {
     var respondeu = false
-    fun responder(d: Dados?, confirmado: Boolean) {
+    fun responder(d: Dados?, confirmado: Boolean, descartados: Int = 0) {
         if (!respondeu) {
             respondeu = true
-            aoMigrar(d, confirmado)
+            aoMigrar(d, confirmado, descartados)
         }
     }
     try {
@@ -74,17 +137,29 @@ fun migrarDoCordova(ctx: Context, aoMigrar: (Dados?, Boolean) -> Unit) {
         web.webViewClient = object : android.webkit.WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 web.evaluateJavascript(
-                    "localStorage.getItem('qualifica')",
+                    "(function(){try{" +
+                        "var v=localStorage.getItem('qualifica');" +
+                        "return v===null?'__VAZIO__':'__DADOS__'+v;" +
+                        "}catch(e){return '__ERRO__';}})()",
                 ) { resultado ->
                     val texto = try {
                         org.json.JSONTokener(resultado).nextValue() as? String
                     } catch (e: Exception) {
                         null
                     }
-                    // texto null = localStorage vazio confirmado;
-                    // texto ilegivel = nao confirmado, nao gravar vazio.
-                    if (texto == null) responder(null, true)
-                    else responder(dadosDeJson(texto), dadosDeJson(texto) != null)
+                    when {
+                        texto == "__VAZIO__" -> responder(null, true)
+                        texto != null && texto.startsWith("__DADOS__") -> {
+                            val lido = dadosDeJsonTolerante(
+                                texto.removePrefix("__DADOS__"),
+                            )
+                            // Estrutura ilegivel nao confirma nada:
+                            // nao grava vazio nem encerra a migracao.
+                            if (lido == null) responder(null, false)
+                            else responder(lido.dados, true, lido.descartados)
+                        }
+                        else -> responder(null, false)
+                    }
                     web.destroy()
                 }
             }

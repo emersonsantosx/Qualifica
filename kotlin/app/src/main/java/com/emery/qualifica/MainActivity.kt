@@ -1,6 +1,7 @@
 package com.emery.qualifica
 
 import android.Manifest
+import android.content.ClipData
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -170,6 +171,7 @@ data class AvisoCartao(
     val compartilhar: Boolean = false,
     val acao: String? = null,
     val aoConfirmar: (() -> Unit)? = null,
+    val aoDescartar: (() -> Unit)? = null,
     val segundos: Int = 0,
 )
 
@@ -299,24 +301,56 @@ fun AppQualifica(
     val densidade = LocalDensity.current
     val tecladoAberto = WindowInsets.ime.getBottom(densidade) > 0
 
-    fun gravar() {
-        dados?.let { gravarDados(ctx, it) }
+    fun gravar(imediato: Boolean = false) {
+        dados?.let { gravarDados(ctx, it, imediato) }
         versao++
+    }
+
+    fun descartarAviso() {
+        aviso?.aoDescartar?.invoke()
+        aviso = null
     }
 
     // Carga inicial: arquivo proprio, senao migracao do Cordova, senao novo.
     LaunchedEffect(Unit) {
         val salvo = carregarDados(ctx)
         if (salvo != null) {
+            marcarMigracaoConcluida(ctx)
             dados = salvo
             agendarAvisos(ctx, salvo)
+        } else if (migracaoConcluida(ctx)) {
+            // Ja migrou um dia e o arquivo atual sumiu ou corrompeu:
+            // comeca vazio sem ressuscitar os dados antigos do Cordova.
+            // A copia corrompida, se houve, fica guardada no aparelho.
+            dados = Dados()
+            aviso = AvisoCartao(
+                "Dados não encontrados",
+                "Não foi possível ler os dados salvos neste celular. " +
+                    "Se você tem um backup, importe pelo menu para recuperar os alunos.",
+            )
         } else {
-            migrarDoCordova(ctx) { migrado, confirmado ->
+            migrarDoCordova(ctx) { migrado, confirmado, descartados ->
                 val d = migrado ?: Dados()
                 dados = d
-                // Se a leitura antiga falhou, nao grava vazio por cima:
-                // a proxima abertura tenta migrar de novo.
-                if (confirmado) gravarDados(ctx, d)
+                // Se a leitura antiga falhou, nao grava vazio por cima
+                // nem encerra a migracao: a proxima abertura tenta de novo.
+                if (confirmado) {
+                    runCatching { gravarDados(ctx, d) }
+                        .onSuccess { marcarMigracaoConcluida(ctx) }
+                    if (descartados > 0) {
+                        aviso = AvisoCartao(
+                            "Alguns cadastros ficaram de fora",
+                            "Não foi possível trazer " +
+                                if (descartados == 1) {
+                                    "1 cadastro antigo incompleto. "
+                                } else {
+                                    "$descartados cadastros antigos incompletos. "
+                                } +
+                                "Os demais alunos já estão no aplicativo. " +
+                                "Confira a lista e cadastre de novo quem faltar.",
+                        )
+                    }
+                }
             }
         }
     }
@@ -382,31 +416,71 @@ fun AppQualifica(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        try {
-            val texto = ctx.contentResolver.openInputStream(uri)
-                ?.bufferedReader()?.readText() ?: throw IllegalStateException()
-            val novo = dadosDeJson(texto) ?: throw IllegalStateException()
-            dados = novo
-            rascunhoAluno = null
-            rascunhoConfig = null
-            tela = Tela.INICIO
-            editando = -1
-            menuAberto = false
-            gravarDados(ctx, novo)
-            versao++
-            aviso = AvisoCartao(
-                "Backup importado",
-                "Os alunos e configurações do arquivo já estão no aplicativo.",
-            )
+        val texto = try {
+            ctx.contentResolver.openInputStream(uri)?.use { lerBackupLimitado(it) }
         } catch (e: Exception) {
+            null
+        }
+        val novo = texto?.let { dadosDeJson(it) }
+        if (novo == null) {
             aviso = AvisoCartao(
                 "Arquivo não reconhecido",
                 "Esse arquivo não é um backup do Qualifica. Nada foi alterado.",
+            )
+            return@rememberLauncherForActivityResult
+        }
+        try {
+            // Grava antes de trocar a tela: se a gravacao falhar, nada
+            // muda de verdade. A copia dos dados atuais fica guardada.
+            guardarCopiaAntesImportar(ctx)
+            gravarDados(ctx, novo, imediato = true)
+            marcarMigracaoConcluida(ctx)
+        } catch (e: Exception) {
+            aviso = AvisoCartao(
+                "Não foi possível importar",
+                "Não foi possível gravar o backup neste celular. Nada foi alterado.",
+            )
+            return@rememberLauncherForActivityResult
+        }
+        dados = novo
+        rascunhoAluno = null
+        rascunhoConfig = null
+        tela = Tela.INICIO
+        editando = -1
+        menuAberto = false
+        versao++
+        aviso = AvisoCartao(
+            "Backup importado",
+            "Os alunos e configurações do arquivo já estão no aplicativo.",
+        )
+    }
+
+    // Android 8 e 9 (API 26 a 28) gravam nos Downloads publicos so com
+    // a permissao de armazenamento pedida na hora de exportar.
+    val pedirEscrita = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { ok ->
+        if (ok) {
+            exportarBackup()
+        } else {
+            aviso = AvisoCartao(
+                "Não foi possível exportar",
+                "Sem a permissão de armazenamento o backup não pode ser " +
+                    "salvo nos Downloads neste celular.",
             )
         }
     }
 
     fun exportarBackup() {
+        if (Build.VERSION.SDK_INT in 26..28 &&
+            ContextCompat.checkSelfPermission(
+                ctx,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pedirEscrita.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            return
+        }
         val d = dados ?: return
         val texto = dadosParaJson(d)
         ultimoBackup = texto
@@ -435,6 +509,7 @@ fun AppQualifica(
             putExtra(Intent.EXTRA_SUBJECT, "Backup Qualifica")
             putExtra(Intent.EXTRA_TEXT, "Backup dos alunos dos Cursos Qualifica")
             putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newUri(ctx.contentResolver, "Backup Qualifica", uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         try {
@@ -451,7 +526,7 @@ fun AppQualifica(
     // menu; volta das telas para o inicio; no inicio nao fecha o app.
     BackHandler {
         when {
-            aviso != null -> aviso = null
+            aviso != null -> descartarAviso()
             editandoNome -> editandoNome = false
             menuAberto -> menuAberto = false
             primeiraVez || bemVindo != null || abertura -> Unit
@@ -512,13 +587,17 @@ fun AppQualifica(
                                     }
                                 },
                                 aoRecebi = { a ->
-                                    a.pagos[chaveMes(LocalDate.now())] =
-                                        Instant.now().toString()
-                                    gravar()
+                                    // Quem ainda nao comecou nao recebe:
+                                    // o cartao nem mostra o botao.
+                                    if (!naoComecou(a)) {
+                                        a.pagos[chaveMes(LocalDate.now())] =
+                                            Instant.now().toString()
+                                        gravar(imediato = true)
+                                    }
                                 },
                                 aoDesfazer = { a ->
                                     a.pagos.remove(chaveMes(LocalDate.now()))
-                                    gravar()
+                                    gravar(imediato = true)
                                 },
                                 aoEditar = { i ->
                                     editando = i
@@ -564,7 +643,7 @@ fun AppQualifica(
                                             d.alunos.removeAt(editando)
                                             rascunhoAluno = null
                                             editando = -1
-                                            gravar()
+                                            gravar(imediato = true)
                                             tela = Tela.INICIO
                                         },
                                     )
@@ -725,6 +804,7 @@ fun AppQualifica(
             CartaoAviso(
                 aviso = a,
                 aoFechar = { aviso = null },
+                aoDescartar = { descartarAviso() },
                 aoCompartilhar = { compartilharBackup() },
             )
         }
@@ -744,11 +824,20 @@ fun abrirWhats(ctx: android.content.Context, dados: Dados, a: Aluno): Boolean {
         "https://wa.me/" + numeroWhats(a.whats) +
             "?text=" + Uri.encode(texto),
     )
+    // WhatsApp direto quando instalado; sem ele, o link wa.me abre no
+    // navegador ou em outro aplicativo que responda, e so entao avisa.
     return try {
-        ctx.startActivity(Intent(Intent.ACTION_VIEW, uri))
+        ctx.startActivity(
+            Intent(Intent.ACTION_VIEW, uri).setPackage("com.whatsapp"),
+        )
         true
     } catch (e: Exception) {
-        false
+        try {
+            ctx.startActivity(Intent(Intent.ACTION_VIEW, uri))
+            true
+        } catch (e2: Exception) {
+            false
+        }
     }
 }
 
@@ -764,11 +853,18 @@ fun salvarNosDownloads(ctx: android.content.Context, texto: String): Uri {
         // fazia. Apagar e inserir de novo podia gerar
         // "qualifica-backup (1).json" se a exclusao fosse recusada.
         var existente: Uri? = null
+        // So a raiz dos Downloads: backup de mesmo nome dentro de uma
+        // subpasta nao e o nosso e nao pode ser sobrescrito.
         resolver.query(
             MediaStore.Downloads.EXTERNAL_CONTENT_URI,
             arrayOf(MediaStore.Downloads._ID),
-            "${MediaStore.Downloads.DISPLAY_NAME} = ?",
-            arrayOf("qualifica-backup.json"),
+            "${MediaStore.Downloads.DISPLAY_NAME} = ? AND " +
+                "${MediaStore.Downloads.RELATIVE_PATH} IN (?, ?)",
+            arrayOf(
+                "qualifica-backup.json",
+                Environment.DIRECTORY_DOWNLOADS + "/",
+                Environment.DIRECTORY_DOWNLOADS,
+            ),
             null,
         )?.use { cursor ->
             if (cursor.moveToFirst()) {
@@ -1395,7 +1491,17 @@ fun CartaoAluno(
             Modifier.padding(top = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (status.tipo != TipoStatus.OK) {
+            if (status.naoComecou) {
+                // Ainda nao comecou: sem cobranca e sem Recebi antes do
+                // primeiro vencimento, igual a fora de esperado, pendente
+                // e avisos. So editar.
+                BotaoQualifica(
+                    "Editar",
+                    Color(0xFFF1F5F9),
+                    Marinho,
+                    Modifier.weight(1f),
+                ) { aoEditar() }
+            } else if (status.tipo != TipoStatus.OK) {
                 BotaoWhats(Modifier.weight(1.6f)) { aoCobrar() }
                 BotaoQualifica("Recebi", Azul, modifier = Modifier.weight(1f)) { aoRecebi() }
             } else {
@@ -1406,7 +1512,9 @@ fun CartaoAluno(
                     Modifier.weight(1f),
                 ) { aoDesfazer() }
             }
-            BotaoQualifica("Editar", Color(0xFFF1F5F9), Marinho) { aoEditar() }
+            if (!status.naoComecou) {
+                BotaoQualifica("Editar", Color(0xFFF1F5F9), Marinho) { aoEditar() }
+            }
         }
     }
 }
@@ -1677,7 +1785,7 @@ fun TelaHistorico(
     var desloc by remember { mutableIntStateOf(0) }
     val mes = YearMonth.now().plusMonths(desloc.toLong())
     val chave = chaveMes(mes)
-    val pagos = dados.alunos.filter { !it.pagos[chave].isNullOrEmpty() }
+    val pagos = dados.alunos.filter { pagoNoMes(it, chave) }
         .sortedByDescending { it.pagos[chave] }
     val total = pagos.sumOf { valorDoAluno(dados, it) }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -1869,9 +1977,14 @@ fun TelaConfig(
                 dados.valores[CURSO_AVANCADA] =
                     parseValor(valorAvancada).takeIf { it > 0 }
                         ?: dados.valores[CURSO_AVANCADA] ?: 200.0
-                dados.msgAntes = msgAntes
-                dados.msgHoje = msgHoje
-                dados.msgDepois = msgDepois
+                // Mensagem vazia nao salva: volta a padrao e o campo
+                // mostra o que realmente ficou salvo.
+                dados.msgAntes = msgAntes.ifBlank { MSG_ANTES_PADRAO }
+                dados.msgHoje = msgHoje.ifBlank { MSG_HOJE_PADRAO }
+                dados.msgDepois = msgDepois.ifBlank { MSG_DEPOIS_PADRAO }
+                msgAntes = dados.msgAntes
+                msgHoje = dados.msgHoje
+                msgDepois = dados.msgDepois
                 // Campo invalido mantem o valor anterior, igual ao
                 // antigo: mostra o valor que realmente ficou salvo.
                 valorBasica = formatarValorCampo(dados.valores[CURSO_BASICA] ?: 150.0)
@@ -2020,6 +2133,7 @@ fun ItemMenu(
 fun CartaoAviso(
     aviso: AvisoCartao,
     aoFechar: () -> Unit,
+    aoDescartar: () -> Unit,
     aoCompartilhar: () -> Unit,
 ) {
     Box(
@@ -2029,7 +2143,7 @@ fun CartaoAviso(
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-            ) { aoFechar() },
+            ) { aoDescartar() },
     )
     Box(Modifier.fillMaxSize().navigationBarsPadding().imePadding(), contentAlignment = Alignment.BottomCenter) {
         Column(
@@ -2087,7 +2201,7 @@ fun CartaoAviso(
                         Color(0xFFF1F5F9),
                         Marinho,
                         modifier = Modifier.weight(1f),
-                    ) { aoFechar() }
+                    ) { aoDescartar() }
                 } else {
                     BotaoQualifica(
                         "Entendi",
