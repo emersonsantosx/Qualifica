@@ -1,0 +1,160 @@
+package com.emery.qualifica
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.YearMonth
+
+class QualificaTest {
+
+    private fun aluno(
+        dia: Int = 10,
+        inicio: String = "2026-12",
+        pagos: MutableMap<String, String> = mutableMapOf(),
+    ) = Aluno("Ana", "Maria", "(91) 99999-9999", CURSO_BASICA, dia, inicio, pagos)
+
+    @Test
+    fun statusPorDia() {
+        val hoje = LocalDate.of(2027, 1, 7)
+        assertEquals("VENCE EM 3 DIAS", status(aluno(10), hoje).texto)
+        assertEquals("VENCE HOJE", status(aluno(7), hoje).texto)
+        assertEquals("1 DIA DE ATRASO", status(aluno(6), hoje).texto)
+        assertEquals("2 DIAS DE ATRASO", status(aluno(5), hoje).texto)
+        assertEquals("VENCE DIA 20", status(aluno(20), hoje).texto)
+        assertEquals(
+            "PAGO",
+            status(aluno(5, pagos = mutableMapOf("2027-01" to "x")), hoje).texto,
+        )
+    }
+
+    @Test
+    fun primeiroMesFuturo() {
+        val s = status(aluno(10, inicio = "2027-02"), LocalDate.of(2027, 1, 7))
+        assertTrue(s.naoComecou)
+        assertEquals("COMEÇA EM FEVEREIRO", s.texto)
+    }
+
+    @Test
+    fun dia31EmMesCurto() {
+        assertEquals(
+            LocalDate.of(2027, 2, 28),
+            dataVencimento(aluno(31), YearMonth.of(2027, 2)),
+        )
+    }
+
+    @Test
+    fun mensagensPorMomento() {
+        val d = Dados()
+        val a = aluno(10)
+        assertTrue(
+            mensagemCobranca(d, a, LocalDate.of(2027, 1, 7))
+                .contains("vence em 3 dias, no dia 10/01"),
+        )
+        assertTrue(
+            mensagemCobranca(d, a, LocalDate.of(2027, 1, 10))
+                .contains("vence hoje, dia 10/01"),
+        )
+        assertTrue(
+            mensagemCobranca(d, a, LocalDate.of(2027, 1, 11))
+                .contains("venceu dia 10/01, há 1 dia"),
+        )
+        // {nome} e o responsavel, valor do curso.
+        assertTrue(
+            mensagemCobranca(d, a, LocalDate.of(2027, 1, 7))
+                .startsWith("Olá, Maria!"),
+        )
+        assertTrue(
+            mensagemCobranca(d, a, LocalDate.of(2027, 1, 7)).contains("R$ 150,00"),
+        )
+    }
+
+    @Test
+    fun numeroWhatsComPais() {
+        assertEquals("5591999999999", numeroWhats("(91) 99999-9999"))
+        assertEquals("5591999999999", numeroWhats("+55 91 99999-9999"))
+    }
+
+    @Test
+    fun backupIdaEVoltaSemPerderCampo() {
+        val d = Dados(nomeUsuario = "Jesus Alves")
+        d.valores[CURSO_BASICA] = 180.5
+        d.msgAntes = "antes {nome}"
+        d.alunos.add(
+            aluno(pagos = mutableMapOf("2026-12" to "2026-12-10T12:00:00Z")),
+        )
+        val lido = dadosDeJson(dadosParaJson(d))!!
+        assertEquals("Jesus Alves", lido.nomeUsuario)
+        assertEquals(180.5, lido.valores[CURSO_BASICA]!!, 0.001)
+        assertEquals(200.0, lido.valores[CURSO_AVANCADA]!!, 0.001)
+        assertEquals("antes {nome}", lido.msgAntes)
+        assertEquals(1, lido.alunos.size)
+        assertEquals("Ana", lido.alunos[0].nome)
+        assertEquals("Maria", lido.alunos[0].resp)
+        assertEquals("2026-12-10T12:00:00Z", lido.alunos[0].pagos["2026-12"])
+    }
+
+    @Test
+    fun migracaoFormatoAntigo() {
+        val antigo = """{"valor":120,"alunos":[{"nome":"Bia","whats":"91999999999","curso":"Informática Básica","dia":5,"pagos":{}}]}"""
+        val d = dadosDeJson(antigo)!!
+        assertEquals(120.0, d.valores[CURSO_BASICA]!!, 0.001)
+        assertEquals(MSG_ANTES_PADRAO, d.msgAntes)
+        assertEquals("Bia", d.alunos[0].nome)
+    }
+
+    @Test
+    fun arquivoInvalidoNaoImporta() {
+        assertNull(dadosDeJson("nao e json"))
+        assertNull(dadosDeJson("""{"outra":1}"""))
+    }
+
+    @Test
+    fun avisosTresMomentosAsSeis() {
+        val d = Dados()
+        d.alunos.add(aluno(10, inicio = "2027-01"))
+        val avisos = avisosPara(d, LocalDateTime.of(2027, 1, 1, 0, 0))
+        val janeiro = avisos.filter { it.quando.monthValue == 1 }
+        assertEquals(3, janeiro.size)
+        assertEquals(LocalDateTime.of(2027, 1, 7, 6, 0), janeiro[0].quando)
+        assertEquals(LocalDateTime.of(2027, 1, 10, 6, 0), janeiro[1].quando)
+        assertEquals(LocalDateTime.of(2027, 1, 11, 6, 0), janeiro[2].quando)
+        // Pago cancela os avisos do mes.
+        d.alunos[0].pagos["2027-01"] = "x"
+        assertTrue(
+            avisosPara(d, LocalDateTime.of(2027, 1, 1, 0, 0))
+                .none { it.quando.monthValue == 1 },
+        )
+        // Antes do primeiro vencimento nao avisa.
+        val futuro = Dados()
+        futuro.alunos.add(aluno(10, inicio = "2027-03"))
+        assertTrue(
+            avisosPara(futuro, LocalDateTime.of(2027, 1, 1, 0, 0))
+                .none { it.quando.monthValue < 3 },
+        )
+    }
+
+    @Test
+    fun resumoDoMes() {
+        val d = Dados()
+        d.alunos.add(aluno(5, pagos = mutableMapOf("2027-01" to "x", "2026-12" to "y")))
+        d.alunos.add(aluno(20))
+        d.alunos.add(aluno(10, inicio = "2027-02"))
+        val r = resumoMes(d, LocalDate.of(2027, 1, 7))
+        assertEquals(150.0, r.recebido, 0.001)
+        assertEquals(300.0, r.esperado, 0.001)
+        assertEquals(150.0, r.pendente, 0.001)
+        assertEquals(1, r.pagos)
+        assertEquals(2, r.ativos)
+        assertEquals("+0%", r.comparativo)
+    }
+
+    @Test
+    fun valorCampo() {
+        assertEquals(150.0, parseValor("150"), 0.001)
+        assertEquals(150.5, parseValor("150,50"), 0.001)
+        assertEquals(0.0, parseValor("abc"), 0.001)
+    }
+}
