@@ -84,6 +84,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -97,6 +98,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.scale
@@ -141,6 +143,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -148,6 +151,7 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -218,6 +222,8 @@ fun Modifier.consumirToque(): Modifier = this.pointerInput(Unit) {
 fun Modifier.pressionavel(
     habilitado: Boolean = true,
     escalaPressionado: Float = 0.98f,
+    raioAnelDp: Int = 13,
+    corAnel: Color = Azul,
     aoClicar: () -> Unit,
 ): Modifier {
     val interacao = remember { MutableInteractionSource() }
@@ -241,13 +247,16 @@ fun Modifier.pressionavel(
             if (focado && habilitado) {
                 val larguraAnel = 2.dp.toPx()
                 drawRoundRect(
-                    color = Azul,
+                    color = corAnel,
                     topLeft = Offset(larguraAnel / 2, larguraAnel / 2),
                     size = androidx.compose.ui.geometry.Size(
                         size.width - larguraAnel,
                         size.height - larguraAnel,
                     ),
-                    cornerRadius = CornerRadius(13.dp.toPx(), 13.dp.toPx()),
+                    cornerRadius = CornerRadius(
+                        raioAnelDp.dp.toPx(),
+                        raioAnelDp.dp.toPx(),
+                    ),
                     style = Stroke(width = larguraAnel),
                 )
             }
@@ -258,6 +267,15 @@ fun Modifier.pressionavel(
 // que esta atras (clearAndSetSemantics) e o foco de teclado nao
 // entra no fundo (focusGroup com canFocus desligado vale para o
 // grupo inteiro). Sem modal, nenhum dos dois entra na cadeia.
+// Servico de acessibilidade ativo (TalkBack, acesso por interruptor):
+// so entao o foco programatico entra no modal e o aviso nao some
+// sozinho. Para o toque comum, focar o primeiro item desenhava o
+// anel azul de foco na gaveta e no cartao sem o usuario pedir.
+fun acessibilidadeAtiva(ctx: android.content.Context): Boolean =
+    (ctx.getSystemService(
+        android.content.Context.ACCESSIBILITY_SERVICE,
+    ) as? android.view.accessibility.AccessibilityManager)?.isEnabled == true
+
 fun Modifier.isolarFundoModal(ativo: Boolean): Modifier =
     if (ativo) {
         this.clearAndSetSemantics { }
@@ -290,13 +308,18 @@ fun Modifier.subirAoEntrar(
         if (chave != null) jaEntrouNaSessao.add(chave)
     }
     val curva = CubicBezierEasing(0.2f, 0.8f, 0.3f, 1f)
-    val alfa by animateFloatAsState(
+    val alfa = animateFloatAsState(
         if (entrou) 1f else 0f, tween(duracaoMs, easing = curva), label = "subirAlfa",
     )
-    val sobe by animateFloatAsState(
+    val sobe = animateFloatAsState(
         if (entrou) 0f else 16f, tween(duracaoMs, easing = curva), label = "subirY",
     )
-    return this.offset(y = sobe.dp).alpha(alfa)
+    // Estado lido na fase de desenho: a cascata nao recompoe o
+    // cartao a cada quadro, so redesenha a camada.
+    return this.graphicsLayer {
+        alpha = alfa.value
+        translationY = sobe.value.dp.toPx()
+    }
 }
 
 // Atraso da cascata dos cartoes: so os primeiros visiveis animam,
@@ -450,6 +473,15 @@ fun AppQualifica(
     var avisoId by remember { mutableIntStateOf(0) }
     var avisoEmSaida by remember { mutableStateOf(false) }
     var nomeAberturaId by remember { mutableIntStateOf(0) }
+    // Identidade de cada abertura de tela: reabrir durante a saida
+    // da transicao nao reaproveita a composicao anterior (o
+    // formulario congelado de um aluno nao pode virar o de outro).
+    var formAberturaId by remember { mutableIntStateOf(0) }
+    var historicoAberturaId by remember { mutableIntStateOf(0) }
+    var configAberturaId by remember { mutableIntStateOf(0) }
+    var menuEmSaida by remember { mutableStateOf(false) }
+    var menuJaAbriu by remember { mutableStateOf(false) }
+    var nomeEmSaida by remember { mutableStateOf(false) }
     var menuAberto by remember { mutableStateOf(false) }
     var editandoNome by remember { mutableStateOf(false) }
     var primeiraVez by remember { mutableStateOf(false) }
@@ -515,7 +547,9 @@ fun AppQualifica(
             }
         }
     }
-    val corBordaTopo by animateColorAsState(
+    // Estado, nao valor delegado: lido so no desenho da borda,
+    // o fade de 250 ms nao recompoe o aplicativo inteiro.
+    val corBordaTopo = animateColorAsState(
         if (rolou) Marinho.copy(alpha = 0.08f) else Color.Transparent,
         tween(250),
         label = "bordaTopo",
@@ -680,11 +714,36 @@ fun AppQualifica(
     // recuperacao unica; falha mantem as duas para a proxima
     // abertura e avisa uma vez.
     fun tentarRecuperarAntigos(avisarFalha: Boolean) {
+        // Importar backup enquanto a leitura antiga roda encerra a
+        // pendencia e a recuperacao: a resposta tardia nao pode
+        // adotar alunos antigos por cima do backup importado nem
+        // reabrir a pendencia que a importacao ja resolveu.
+        val pendenteNoInicio = migracaoPendente(ctx)
+        val recuperacaoFeitaNoInicio = recuperacaoHttpsFeita(ctx)
         migrarDoCordova(ctx) { migrado, confirmado, descartados ->
+            if ((pendenteNoInicio && !migracaoPendente(ctx)) ||
+                (!recuperacaoFeitaNoInicio && recuperacaoHttpsFeita(ctx))
+            ) {
+                return@migrarDoCordova
+            }
             when {
                 migrado != null && migrado.alunos.isNotEmpty() -> {
-                    adotarAntigos(migrado, descartados)
+                    val adotou = adotarAntigos(migrado, descartados)
                     marcarRecuperacaoHttpsFeita(ctx)
+                    if (!adotou) {
+                        // Ja havia alunos atuais e o aviso explicou
+                        // que nada foi sobrescrito: decisao tomada,
+                        // nao repete a busca nem o aviso a cada
+                        // abertura.
+                        marcarMigracaoPendente(ctx, false)
+                        marcarMigracaoConcluida(ctx)
+                    } else if (!confirmado) {
+                        // Alunos vieram da origem reserva porque a
+                        // principal falhou: usa os achados, mas a
+                        // pendencia fica para tentar a principal na
+                        // proxima abertura.
+                        marcarMigracaoPendente(ctx, true)
+                    }
                 }
                 confirmado -> {
                     marcarMigracaoPendente(ctx, false)
@@ -720,20 +779,19 @@ fun AppQualifica(
         if (salvo != null) {
             dados = salvo
             agendarAvisos(ctx, salvo)
-            when {
-                salvo.alunos.isNotEmpty() -> {
-                    marcarMigracaoConcluida(ctx)
-                    marcarMigracaoPendente(ctx, false)
-                    marcarRecuperacaoHttpsFeita(ctx)
-                }
-                migracaoPendente(ctx) || deveTentarRecuperacaoHttps(ctx) ||
-                    !migracaoConcluida(ctx) -> {
-                    // Ja gravou vazio: tenta recuperar por tras, sem
-                    // segurar a abertura alem do tempo limite de cada
-                    // leitura. Falha mantem pendente e avisa.
-                    tentarRecuperarAntigos(avisarFalha = true)
-                }
-                else -> Unit
+            if (migracaoPendente(ctx) ||
+                deveTentarRecuperacaoHttps(ctx) ||
+                !migracaoConcluida(ctx)
+            ) {
+                // Pendencia ou recuperacao por fazer tenta por tras,
+                // mesmo ja havendo aluno cadastrado nesta versao:
+                // cadastrar um aluno novo depois de uma leitura antiga
+                // que falhou nao pode encerrar a busca pelos antigos
+                // em silencio. Achando alunos antigos com atuais na
+                // tela, nada e sobrescrito e o aviso explica.
+                tentarRecuperarAntigos(
+                    avisarFalha = salvo.alunos.isEmpty(),
+                )
             }
         } else if (migracaoConcluida(ctx) && !migracaoPendente(ctx)) {
             // Ja migrou um dia e o arquivo atual sumiu ou corrompeu:
@@ -867,12 +925,10 @@ fun AppQualifica(
     LaunchedEffect(aviso) {
         val a = aviso ?: return@LaunchedEffect
         if (a.segundos > 0) {
-            // Com TalkBack explorando por toque, aviso nao some
-            // sozinho antes de ser lido: fica ate fechar na mao.
-            val acessibilidade = ctx.getSystemService(
-                android.content.Context.ACCESSIBILITY_SERVICE,
-            ) as? android.view.accessibility.AccessibilityManager
-            if (acessibilidade?.isTouchExplorationEnabled == true) {
+            // Com servico de acessibilidade ativo (TalkBack, acesso
+            // por interruptor), aviso nao some sozinho antes de ser
+            // lido ou alcancado: fica ate fechar na mao.
+            if (acessibilidadeAtiva(ctx)) {
                 return@LaunchedEffect
             }
             delay(a.segundos * 1000L)
@@ -886,6 +942,26 @@ fun AppQualifica(
             avisoEmSaida = true
             delay(300)
             avisoEmSaida = false
+        }
+    }
+    // Gaveta e cartao de nome saindo tambem isolam o fundo ate o
+    // fim da animacao, igual ao aviso: TalkBack e teclado nao
+    // alcancam a tela de baixo com a camada ainda visivel.
+    LaunchedEffect(menuAberto) {
+        if (menuAberto) {
+            menuJaAbriu = true
+            menuEmSaida = false
+        } else if (menuJaAbriu) {
+            menuEmSaida = true
+            delay(300)
+            menuEmSaida = false
+        }
+    }
+    LaunchedEffect(editandoNome) {
+        if (!editandoNome && nomeAberturaId > 0) {
+            nomeEmSaida = true
+            delay(250)
+            nomeEmSaida = false
         }
     }
 
@@ -916,11 +992,10 @@ fun AppQualifica(
         }
         if (aguardandoNotifConfig) {
             aguardandoNotifConfig = false
-            val concedida = Build.VERSION.SDK_INT < 33 ||
-                ContextCompat.checkSelfPermission(
-                    ctx,
-                    Manifest.permission.POST_NOTIFICATIONS,
-                ) == PackageManager.PERMISSION_GRANTED
+            // Permissao concedida com canal bloqueado continua sem
+            // aviso nenhum: so conta como concedida se a notificacao
+            // realmente pode aparecer.
+            val concedida = notificacoesPermitidas(ctx)
             if (concedida) {
                 dados?.let { agendarAvisos(ctx, it) }
             } else {
@@ -943,22 +1018,28 @@ fun AppQualifica(
         ) {
             return@LaunchedEffect
         }
-        val notifConcedida = Build.VERSION.SDK_INT < 33 ||
+        val permissaoNotif = Build.VERSION.SDK_INT < 33 ||
             ContextCompat.checkSelfPermission(
                 ctx,
                 Manifest.permission.POST_NOTIFICATIONS,
             ) == PackageManager.PERMISSION_GRANTED
+        // Canal bloqueado ou notificacoes do aplicativo desligadas
+        // nas configuracoes tambem calam os avisos, mesmo com a
+        // permissao concedida: o cartao precisa aparecer e levar as
+        // configuracoes, nao so olhar a permissao.
+        val notifConcedida = permissaoNotif && notificacoesPermitidas(ctx)
         if (!notifConcedida && !jaMostrouPermissao &&
             !permissaoRecusada(ctx, "notificacao")
         ) {
             jaMostrouPermissao = true
             val atividade = ctx as? ComponentActivity
-            val definitiva = permissaoJaPedida(ctx, "notificacao") &&
-                atividade != null &&
-                !ActivityCompat.shouldShowRequestPermissionRationale(
-                    atividade,
-                    Manifest.permission.POST_NOTIFICATIONS,
-                )
+            val definitiva = permissaoNotif ||
+                (permissaoJaPedida(ctx, "notificacao") &&
+                    atividade != null &&
+                    !ActivityCompat.shouldShowRequestPermissionRationale(
+                        atividade,
+                        Manifest.permission.POST_NOTIFICATIONS,
+                    ))
             mostrarAviso(AvisoCartao(
                 "Avisos de vencimento",
                 if (definitiva) {
@@ -1094,10 +1175,40 @@ fun AppQualifica(
         if (ok) {
             exportacaoPendente = true
         } else {
+            // Negacao definitiva: o sistema nao mostra o pedido de
+            // novo, entao o cartao leva as configuracoes em vez de
+            // deixar a exportacao impossivel para sempre.
+            val atividade = ctx as? ComponentActivity
+            val definitiva = atividade != null &&
+                !ActivityCompat.shouldShowRequestPermissionRationale(
+                    atividade,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                )
             mostrarAviso(AvisoCartao(
                 "Não foi possível exportar",
                 "Sem a permissão de armazenamento o backup não pode ser " +
-                    "salvo nos Downloads neste celular.",
+                    "salvo nos Downloads neste celular." +
+                    if (definitiva) {
+                        " Permita o armazenamento do Qualifica nas " +
+                            "configurações do celular e tente de novo."
+                    } else {
+                        ""
+                    },
+                acao = if (definitiva) "Abrir configurações" else null,
+                aoConfirmar = if (definitiva) {
+                    {
+                        runCatching {
+                            ctx.startActivity(
+                                Intent(
+                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.parse("package:" + ctx.packageName),
+                                ),
+                            )
+                        }
+                    }
+                } else {
+                    null
+                },
             ))
         }
     }
@@ -1197,18 +1308,21 @@ fun AppQualifica(
         ultimoVoltar = agora
         when {
             aviso != null -> descartarAviso()
-            avisoEmSaida -> Unit
+            avisoEmSaida || menuEmSaida || nomeEmSaida -> Unit
             editandoNome -> editandoNome = false
             menuAberto -> menuAberto = false
-            primeiraVez || bemVindo != null || abertura -> Unit
+            // Teclado antes da primeira vez: voltar fecha o teclado
+            // do campo de nome, nao fica preso atras dele.
             tecladoAberto -> foco.clearFocus()
+            primeiraVez || bemVindo != null || abertura -> Unit
             tela != Tela.INICIO -> tela = Tela.INICIO
             else -> foco.clearFocus()
         }
     }
 
     val fundoIsolado = aviso != null || avisoEmSaida || editandoNome ||
-        menuAberto || primeiraVez || bemVindo != null || abertura
+        nomeEmSaida || menuAberto || menuEmSaida || primeiraVez ||
+        bemVindo != null || abertura
     Box(Modifier.fillMaxSize().background(Fundo)) {
         val d = dados
         if (d != null) {
@@ -1220,12 +1334,23 @@ fun AppQualifica(
                         modifier = Modifier.fillMaxSize().then(
                             if (Build.VERSION.SDK_INT >= 31) {
                                 Modifier.drawWithContent {
+                                    // So a faixa atras do cabecalho,
+                                    // mais a margem do raio do
+                                    // desfoque para a borda de baixo
+                                    // amostrar o conteudo real: gravar
+                                    // a tela inteira a cada quadro da
+                                    // rolagem pesava sem mudar o visual.
+                                    val margemPx = with(densidadeAtual) {
+                                        20.dp.roundToPx()
+                                    }
                                     camadaConteudo.record(
                                         this,
                                         layoutDirection,
                                         IntSize(
-                                            size.width.roundToInt(),
-                                            size.height.roundToInt(),
+                                            size.width.roundToInt()
+                                                .coerceAtLeast(1),
+                                            (alturaTopoPx + margemPx)
+                                                .coerceAtLeast(1),
                                         ),
                                     ) {
                                         this@drawWithContent.drawContent()
@@ -1254,7 +1379,10 @@ fun AppQualifica(
                                 aoFiltrar = { filtroInicio = it },
                                 listaState = listaInicioState,
                                 chipsState = chipsInicioState,
-                                aoHistorico = { tela = Tela.HISTORICO },
+                                aoHistorico = {
+                                    historicoAberturaId++
+                                    tela = Tela.HISTORICO
+                                },
                                 aoCobrar = { a ->
                                     if (travaAcaoAluno() && !abrirWhats(ctx, d, a)) {
                                         mostrarAviso(AvisoCartao(
@@ -1284,11 +1412,13 @@ fun AppQualifica(
                                     if (podeEditar()) {
                                         prepararRascunhoAluno(i)
                                         editando = i
+                                        formAberturaId++
                                         tela = Tela.FORM
                                     }
                                 },
                             )
-                            Tela.FORM -> TelaForm(
+                            Tela.FORM -> key(formAberturaId) {
+                            TelaForm(
                                 dados = d,
                                 topoPadding = alturaTopo,
                                 scrollState = formScrollState,
@@ -1336,14 +1466,18 @@ fun AppQualifica(
                                 },
                                 aoAviso = { mostrarAviso(it) },
                             )
-                            Tela.HISTORICO -> TelaHistorico(
+                            }
+                            Tela.HISTORICO -> key(historicoAberturaId) {
+                            TelaHistorico(
                                 dados = d,
                                 versao = versao,
                                 topoPadding = alturaTopo,
                                 listaState = historicoState,
                                 aoVoltar = { tela = Tela.INICIO },
                             )
-                            Tela.CONFIG -> TelaConfig(
+                            }
+                            Tela.CONFIG -> key(configAberturaId) {
+                            TelaConfig(
                                 dados = d,
                                 topoPadding = alturaTopo,
                                 scrollState = configScrollState,
@@ -1366,6 +1500,7 @@ fun AppQualifica(
                                 },
                                 aoAviso = { mostrarAviso(it) },
                             )
+                            }
                         }
                     }
                     // Cabecalho fixo sobre a rolagem, desfoque de verdade
@@ -1410,14 +1545,25 @@ fun AppQualifica(
                         Column(Modifier.statusBarsPadding()) {
                             TopoApp(
                                 nomeUsuario = d.nomeUsuario,
-                                aoMenu = { menuAberto = true },
-                                aoEditarNome = { abrirEditarNome() },
+                                // Abrir camada por cima tira o foco da
+                                // busca: teclado nao fica sobre a gaveta
+                                // nem atras do cartao de nome.
+                                aoMenu = {
+                                    foco.clearFocus()
+                                    menuAberto = true
+                                },
+                                aoEditarNome = {
+                                    foco.clearFocus()
+                                    abrirEditarNome()
+                                },
                             )
                             Box(
                                 Modifier
                                     .fillMaxWidth()
                                     .height(1.dp)
-                                    .background(corBordaTopo),
+                                    .drawBehind {
+                                        drawRect(corBordaTopo.value)
+                                    },
                             )
                         }
                     }
@@ -1431,13 +1577,15 @@ fun AppQualifica(
                     if (podeEditar()) {
                         prepararRascunhoAluno(-1)
                         editando = -1
+                        formAberturaId++
                         tela = Tela.FORM
                     }
                 }
             }
             Box(
                 Modifier.fillMaxSize().isolarFundoModal(
-                    aviso != null || avisoEmSaida || editandoNome,
+                    aviso != null || avisoEmSaida || editandoNome ||
+                        nomeEmSaida,
                 ),
             ) {
             Gaveta(
@@ -1449,6 +1597,7 @@ fun AppQualifica(
                     if (podeEditar()) {
                         prepararRascunhoConfig()
                         menuAberto = false
+                        configAberturaId++
                         tela = Tela.CONFIG
                     }
                 },
@@ -1620,26 +1769,28 @@ fun abrirConfigAlarmeExato(ctx: android.content.Context) {
 }
 
 fun abrirWhats(ctx: android.content.Context, dados: Dados, a: Aluno): Boolean {
+    val numero = numeroWhats(a.whats)
+    // Numero fora do padrao nao abre wa.me vazio fingindo sucesso:
+    // quem chama mostra o aviso e o cadastro pode ser corrigido.
+    if (numero.isEmpty()) return false
     val texto = mensagemCobranca(dados, a)
     val uri = Uri.parse(
-        "https://wa.me/" + numeroWhats(a.whats) +
-            "?text=" + Uri.encode(texto),
+        "https://wa.me/" + numero + "?text=" + Uri.encode(texto),
     )
-    // WhatsApp direto quando instalado; sem ele, o link wa.me abre no
-    // navegador ou em outro aplicativo que responda, e so entao avisa.
-    return try {
-        ctx.startActivity(
-            Intent(Intent.ACTION_VIEW, uri).setPackage("com.whatsapp"),
-        )
-        true
-    } catch (e: Exception) {
+    // WhatsApp direto quando instalado, Business como reserva; sem
+    // nenhum dos dois, o link wa.me abre no navegador ou em outro
+    // aplicativo que responda, e so entao avisa.
+    for (pacote in listOf<String?>("com.whatsapp", "com.whatsapp.w4b", null)) {
         try {
-            ctx.startActivity(Intent(Intent.ACTION_VIEW, uri))
-            true
-        } catch (e2: Exception) {
-            false
+            val intent = Intent(Intent.ACTION_VIEW, uri)
+            if (pacote != null) intent.setPackage(pacote)
+            ctx.startActivity(intent)
+            return true
+        } catch (e: Exception) {
+            // Tenta o proximo caminho.
         }
     }
+    return false
 }
 
 fun salvarNosDownloads(ctx: android.content.Context, texto: String): Uri {
@@ -1668,6 +1819,34 @@ fun salvarNosDownloads(ctx: android.content.Context, texto: String): Uri {
                     MediaStore.Downloads.EXTERNAL_CONTENT_URI,
                     cursor.getLong(0).toString(),
                 )
+            }
+        }
+        // Temporario pendente de uma exportacao interrompida (processo
+        // morto no meio) fica invisivel ocupando o nome: limpa os
+        // nossos na raiz antes de criar o novo.
+        resolver.query(
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            arrayOf(MediaStore.Downloads._ID),
+            "${MediaStore.Downloads.DISPLAY_NAME} = ? AND " +
+                "${MediaStore.Downloads.RELATIVE_PATH} IN (?, ?)",
+            arrayOf(
+                ".qualifica-backup.tmp.json",
+                Environment.DIRECTORY_DOWNLOADS + "/",
+                Environment.DIRECTORY_DOWNLOADS,
+            ),
+            null,
+        )?.use { cursor ->
+            while (cursor.moveToNext()) {
+                runCatching {
+                    resolver.delete(
+                        Uri.withAppendedPath(
+                            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                            cursor.getLong(0).toString(),
+                        ),
+                        null,
+                        null,
+                    )
+                }
             }
         }
         val valoresTmp = ContentValues().apply {
@@ -1730,6 +1909,8 @@ fun salvarNosDownloads(ctx: android.content.Context, texto: String): Uri {
     val pasta = Environment.getExternalStoragePublicDirectory(
         Environment.DIRECTORY_DOWNLOADS,
     )
+    // Pasta de Downloads pode nao existir ainda num aparelho novo.
+    pasta.mkdirs()
     val arquivo = File(pasta, "qualifica-backup.json")
     val temporario = File(pasta, ".qualifica-backup.tmp.json")
     try {
@@ -1788,6 +1969,9 @@ fun BotaoQualifica(
     corTexto: Color = Color.White,
     modifier: Modifier = Modifier,
     habilitado: Boolean = true,
+    // Descricao completa para o TalkBack quando o texto visivel
+    // nao diz de quem e a acao (Recebi, Editar em cada cartao).
+    descricao: String? = null,
     aoClicar: () -> Unit,
 ) {
     // Clickable de verdade: toque, Enter, Espaco e centro do D-pad
@@ -1806,6 +1990,7 @@ fun BotaoQualifica(
             .heightIn(min = 48.dp)
             .semantics(mergeDescendants = true) {
                 role = Role.Button
+                if (descricao != null) contentDescription = descricao
                 if (!habilitado) disabled()
             }
             .scale(escala)
@@ -1908,8 +2093,11 @@ fun Abertura() {
             13,
             FontWeight.Bold,
             VerdeAzulado,
-            Modifier.padding(top = 10.dp)
+            Modifier.padding(top = 10.dp, start = 18.dp, end = 18.dp)
                 .offset(y = (10f * (1f - alfaFrase)).dp).alpha(alfaFrase),
+            // Fonte grande quebra em duas linhas centradas, sem
+            // encostar nas bordas.
+            alinhamento = TextAlign.Center,
             espacamento = 1.8f,
         )
     }
@@ -2081,6 +2269,9 @@ fun Campo(
     placeholder: String = "",
     linhas: Int = 1,
     foco: FocusRequester? = null,
+    // Teto igual ao da leitura dos dados: digitar alem dele gravaria
+    // um arquivo que a proxima abertura recusaria.
+    maxCaracteres: Int = Int.MAX_VALUE,
 ) {
     val focoLocal = LocalFocusManager.current
     // Rotulo associado ao campo: TalkBack le rotulo e valor juntos,
@@ -2091,7 +2282,7 @@ fun Campo(
     )
     OutlinedTextField(
         value = valor,
-        onValueChange = aoMudar,
+        onValueChange = { aoMudar(it.take(maxCaracteres)) },
         modifier = Modifier
             .fillMaxWidth()
             .semantics { contentDescription = rotulo }
@@ -2165,6 +2356,7 @@ fun TelaInicio(
     aoEditar: (Int) -> Unit,
 ) {
     val hoje = LocalDate.now()
+    val focoBusca = LocalFocusManager.current
     // Resumo, status, filtro, ordenacao e busca sem acento so
     // recalculam quando dados, busca ou filtro mudam, nao a cada
     // recomposicao ou rolagem.
@@ -2220,7 +2412,9 @@ fun TelaInicio(
                                 fmtValor(resumo.pendente) +
                                 ". Toque para ver quem já pagou"
                     }
-                    .pressionavel { aoHistorico() }
+                    .pressionavel(raioAnelDp = 24, corAnel = Color.White) {
+                        aoHistorico()
+                    }
                     .clip(RoundedCornerShape(24.dp))
                     .background(
                         Brush.linearGradient(listOf(Marinho, Azul)),
@@ -2352,6 +2546,11 @@ fun TelaInicio(
                         capitalization = KeyboardCapitalization.Words,
                         imeAction = ImeAction.Done,
                     ),
+                    // Done fecha o teclado, igual aos outros campos:
+                    // sem acao, a tecla nao fazia nada.
+                    keyboardActions = KeyboardActions(
+                        onDone = { focoBusca.clearFocus() },
+                    ),
                     shape = RoundedCornerShape(16.dp),
                     textStyle = TextStyle(fontFamily = FonteInter, fontSize = 16.sp, color = Marinho, textAlign = TextAlign.Start),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -2473,7 +2672,7 @@ fun Chip(texto: String, ativo: Boolean, aoClicar: () -> Unit) {
                 role = Role.Button
                 selected = ativo
             }
-            .pressionavel { aoClicar() },
+            .pressionavel(raioAnelDp = 24) { aoClicar() },
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -2510,18 +2709,21 @@ fun CartaoAluno(
         jaEntrouNaSessao.add(chaveSessao)
     }
     val curva = CubicBezierEasing(0.2f, 0.8f, 0.3f, 1f)
-    val alfa by animateFloatAsState(
+    val alfa = animateFloatAsState(
         if (entrou) 1f else 0f, tween(450, easing = curva), label = "aluno",
     )
-    val sobe by animateFloatAsState(
+    val sobe = animateFloatAsState(
         if (entrou) 0f else 16f, tween(450, easing = curva), label = "sobe",
     )
     Column(
         Modifier
             .fillMaxWidth()
             .padding(bottom = 10.dp)
-            .offset(y = sobe.dp)
-            .alpha(alfa)
+            // Desenho, nao recomposicao, a cada quadro da cascata.
+            .graphicsLayer {
+                alpha = alfa.value
+                translationY = sobe.value.dp.toPx()
+            }
             .clip(RoundedCornerShape(20.dp))
             .background(Color.White)
             .border(1.dp, Borda, RoundedCornerShape(20.dp))
@@ -2570,16 +2772,20 @@ fun CartaoAluno(
                     Marinho,
                     Modifier.weight(1f).fillMaxHeight(),
                     habilitado = entrou,
+                    descricao = "Editar " + aluno.nome,
                 ) { aoEditar() }
             } else if (status.tipo != TipoStatus.OK) {
                 BotaoWhats(
                     Modifier.weight(1.6f).fillMaxHeight(),
                     habilitado = entrou,
+                    descricao = "Enviar no WhatsApp para " + aluno.nome,
                 ) { aoCobrar() }
                 BotaoQualifica(
                     "Recebi", Azul,
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                     habilitado = entrou,
+                    descricao = "Marcar mensalidade de " + aluno.nome +
+                        " como recebida",
                 ) { aoRecebi() }
             } else {
                 BotaoQualifica(
@@ -2588,6 +2794,7 @@ fun CartaoAluno(
                     Marinho,
                     Modifier.weight(1f).fillMaxHeight(),
                     habilitado = entrou,
+                    descricao = "Desfazer pagamento de " + aluno.nome,
                 ) { aoDesfazer() }
             }
             if (!status.naoComecou) {
@@ -2595,6 +2802,7 @@ fun CartaoAluno(
                     "Editar", Color(0xFFF1F5F9), Marinho,
                     Modifier.fillMaxHeight(),
                     habilitado = entrou,
+                    descricao = "Editar " + aluno.nome,
                 ) { aoEditar() }
             }
         }
@@ -2620,16 +2828,19 @@ fun Selo(status: Status, chaveSessao: String = "") {
         jaEntrouNaSessao.add(chaveSelo)
     }
     val curvaPop = CubicBezierEasing(0.2f, 0.9f, 0.3f, 1.4f)
-    val escalaSelo by animateFloatAsState(
+    val escalaSelo = animateFloatAsState(
         if (entrou) 1f else 0.7f, tween(350, easing = curvaPop), label = "seloEscala",
     )
-    val alfaSelo by animateFloatAsState(
+    val alfaSelo = animateFloatAsState(
         if (entrou) 1f else 0f, tween(350, easing = curvaPop), label = "seloAlfa",
     )
     Box(
         Modifier
-            .scale(escalaSelo)
-            .alpha(alfaSelo)
+            .graphicsLayer {
+                scaleX = escalaSelo.value
+                scaleY = escalaSelo.value
+                alpha = alfaSelo.value
+            }
             .clip(RoundedCornerShape(99.dp))
             .background(fundo)
             .padding(horizontal = 9.dp, vertical = 6.dp),
@@ -2645,6 +2856,7 @@ fun Selo(status: Status, chaveSessao: String = "") {
 fun BotaoWhats(
     modifier: Modifier,
     habilitado: Boolean = true,
+    descricao: String? = null,
     aoClicar: () -> Unit,
 ) {
     Box(
@@ -2652,6 +2864,7 @@ fun BotaoWhats(
             .heightIn(min = 48.dp)
             .semantics(mergeDescendants = true) {
                 role = Role.Button
+                if (descricao != null) contentDescription = descricao
                 if (!habilitado) disabled()
             }
             .pressionavel(habilitado = habilitado) { aoClicar() }
@@ -2731,14 +2944,18 @@ fun TelaForm(
     var inicio by rascunhoEfetivo::inicio
     var cursoAberto by remember { mutableStateOf(false) }
     var inicioAberto by remember { mutableStateOf(false) }
+    val focoForm = LocalFocusManager.current
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
     Column(
         Modifier
             .widthIn(max = 560.dp)
             .fillMaxSize()
-            .verticalScroll(scrollState)
+            // Teclado encolhe a area de rolagem (imePadding antes do
+            // scroll): campo focado sobe para cima do teclado em vez
+            // de ficar atras dele com a rolagem so ganhando respiro.
             .imePadding()
+            .verticalScroll(scrollState)
             .navigationBarsPadding()
             .padding(horizontal = 18.dp)
             .padding(top = topoPadding + 22.dp, bottom = 22.dp),
@@ -2749,16 +2966,28 @@ fun TelaForm(
             FontWeight.ExtraBold,
             modifier = Modifier.padding(bottom = 18.dp),
         )
-        Campo("Nome do aluno", nome, { nome = it })
-        Campo("Responsável (se houver)", resp, { resp = it })
+        Campo(
+            "Nome do aluno", nome, { nome = it },
+            maxCaracteres = MAX_NOME,
+        )
+        Campo(
+            "Responsável (se houver)", resp, { resp = it },
+            maxCaracteres = MAX_NOME,
+        )
         Campo(
             "WhatsApp com DDD",
             whats,
             { whats = it },
             KeyboardType.Phone,
             "(91) 99999-9999",
+            maxCaracteres = 32,
         )
-        TextoQualifica("Curso", 13, FontWeight.Bold, Color(0xFF334155))
+        // Rotulo ja vai na descricao do botao: sem parada duplicada
+        // no TalkBack, igual aos rotulos dos campos.
+        TextoQualifica(
+            "Curso", 13, FontWeight.Bold, Color(0xFF334155),
+            Modifier.clearAndSetSemantics { },
+        )
         Box(Modifier.padding(top = 6.dp, bottom = 15.dp)) {
             Box(
                 Modifier
@@ -2769,7 +2998,11 @@ fun TelaForm(
                         stateDescription =
                             if (cursoAberto) "Expandido" else "Recolhido"
                     }
-                    .pressionavel { cursoAberto = true }
+                    .pressionavel {
+                        // Menu nao abre atras do teclado.
+                        focoForm.clearFocus()
+                        cursoAberto = true
+                    }
                     .clip(RoundedCornerShape(15.dp))
                     .background(Color.White)
                     .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(15.dp))
@@ -2810,7 +3043,10 @@ fun TelaForm(
             { dia = it.filter { ch -> ch.isDigit() }.take(2) },
             KeyboardType.Number,
         )
-        TextoQualifica("Primeiro vencimento", 13, FontWeight.Bold, Color(0xFF334155))
+        TextoQualifica(
+            "Primeiro vencimento", 13, FontWeight.Bold, Color(0xFF334155),
+            Modifier.clearAndSetSemantics { },
+        )
         val mesesInicio = remember(inicio) {
             val base = YearMonth.now().minusMonths(12)
             val lista = (0..24).map { base.plusMonths(it.toLong()) }
@@ -2846,6 +3082,7 @@ fun TelaForm(
                             if (inicioAberto) "Expandido" else "Recolhido"
                     }
                     .pressionavel {
+                        focoForm.clearFocus()
                         aberturaMenuMes++
                         inicioAberto = true
                     }
@@ -2922,9 +3159,12 @@ fun TelaForm(
                     inicio = inicio.ifEmpty { chaveMes(LocalDate.now()) },
                     pagos = existente?.pagos ?: mutableMapOf(),
                 )
-                if (aluno.nome.isEmpty() ||
-                    aluno.whats.filter { it.isDigit() }.length < 10
-                ) {
+                // Mesma regra exata da leitura e da importacao: 10 ou
+                // 11 digitos nacionais, com ou sem o 55. Aceitar um
+                // digito a mais aqui gravava um aluno que a proxima
+                // abertura e o backup importado recusariam, e o
+                // WhatsApp abriria sem numero.
+                if (aluno.nome.isEmpty() || !whatsValido(aluno.whats)) {
                     aoAviso(
                         AvisoCartao(
                             "Falta um dado",
@@ -3108,6 +3348,7 @@ fun BotaoSeta(
             .semantics(mergeDescendants = true) {
                 role = Role.Button
                 contentDescription = descricao
+                if (!ativa) disabled()
             }
             .pressionavel(habilitado = ativa) { aoClicar() }
             .clip(RoundedCornerShape(14.dp))
@@ -3151,8 +3392,10 @@ fun TelaConfig(
         Modifier
             .widthIn(max = 560.dp)
             .fillMaxSize()
-            .verticalScroll(scrollState)
+            // Igual ao formulario: teclado encolhe a rolagem e o
+            // campo focado (mensagens no fim) nao fica atras dele.
             .imePadding()
+            .verticalScroll(scrollState)
             .navigationBarsPadding()
             .padding(horizontal = 18.dp)
             .padding(top = topoPadding + 22.dp, bottom = 22.dp),
@@ -3175,9 +3418,18 @@ fun TelaConfig(
             { valorAvancada = it },
             KeyboardType.Decimal,
         )
-        Campo("Mensagem antes do vencimento", msgAntes, { msgAntes = it }, linhas = 4)
-        Campo("Mensagem no dia do vencimento", msgHoje, { msgHoje = it }, linhas = 4)
-        Campo("Mensagem depois do vencimento", msgDepois, { msgDepois = it }, linhas = 4)
+        Campo(
+            "Mensagem antes do vencimento", msgAntes,
+            { msgAntes = it }, linhas = 4, maxCaracteres = MAX_MSG,
+        )
+        Campo(
+            "Mensagem no dia do vencimento", msgHoje,
+            { msgHoje = it }, linhas = 4, maxCaracteres = MAX_MSG,
+        )
+        Campo(
+            "Mensagem depois do vencimento", msgDepois,
+            { msgDepois = it }, linhas = 4, maxCaracteres = MAX_MSG,
+        )
         TextoQualifica(
             "Use {nome}, {valor}, {vencimento} e {dias}. O aplicativo escolhe " +
                 "a mensagem certa sozinho, conforme o dia. A mensagem abre pronta " +
@@ -3248,8 +3500,12 @@ fun Gaveta(
     aoImportar: () -> Unit,
 ) {
     val focoPrimeiroItem = remember { FocusRequester() }
+    val ctxGaveta = LocalContext.current
     LaunchedEffect(aberta) {
-        if (aberta) {
+        // So com acessibilidade ativa: no toque comum o foco
+        // desenhava o anel azul no primeiro item sem necessidade.
+        // Teclado chega aos itens com Tab, fundo isolado.
+        if (aberta && acessibilidadeAtiva(ctxGaveta)) {
             delay(350)
             runCatching { focoPrimeiroItem.requestFocus() }
         }
@@ -3260,14 +3516,16 @@ fun Gaveta(
         exit = fadeOut(tween(250)),
     ) {
         // Veu consome o toque ate o fim da saida; so fecha se aberta.
+        // consumirToque fora do detector: dentro, ele comia a subida
+        // do toque antes do detector e tocar fora nao fechava.
         Box(
             Modifier
                 .fillMaxSize()
                 .background(Marinho.copy(alpha = 0.45f))
+                .consumirToque()
                 .pointerInput(aberta) {
                     detectTapGestures(onTap = { if (aberta) aoFechar() })
-                }
-                .consumirToque(),
+                },
         )
     }
     AnimatedVisibility(
@@ -3423,17 +3681,20 @@ fun CartaoAviso(
     // por cima do anterior foca e sobe de novo, sem herdar o estado.
     val focoPrimario = remember(chave) { FocusRequester() }
     var entrou by remember(chave) { mutableStateOf(false) }
+    val ctxAviso = LocalContext.current
     LaunchedEffect(chave, visivel) {
         if (visivel) {
             entrou = true
-            delay(350)
-            runCatching { focoPrimario.requestFocus() }
+            if (acessibilidadeAtiva(ctxAviso)) {
+                delay(350)
+                runCatching { focoPrimario.requestFocus() }
+            }
         }
     }
     // Cartao sobe 24 dp na entrada e desce 24 dp na saida, 250 ms,
     // como o fecharAviso do antigo. Nasce deslocado (entrou falso)
     // para a entrada animar de verdade.
-    val subida by animateFloatAsState(
+    val subida = animateFloatAsState(
         if (visivel && entrou) 0f else 24f,
         tween(250, easing = CubicBezierEasing(0.2f, 0.8f, 0.3f, 1f)),
         label = "avisoSubida",
@@ -3442,10 +3703,12 @@ fun CartaoAviso(
         Modifier
             .fillMaxSize()
             .background(Color(0xFF0F172A).copy(alpha = 0.45f))
+            // Fora do detector, senao come a subida e o toque fora
+            // nao fecha o aviso (ver veu da gaveta).
+            .consumirToque()
             .pointerInput(visivel) {
                 detectTapGestures(onTap = { if (visivel) aoDescartar() })
-            }
-            .consumirToque(),
+            },
     )
     BoxWithConstraints(
         Modifier.fillMaxSize().navigationBarsPadding().imePadding(),
@@ -3460,7 +3723,7 @@ fun CartaoAviso(
                 .fillMaxWidth()
                 .heightIn(max = alturaMaxima)
                 .padding(16.dp)
-                .offset(y = subida.dp)
+                .graphicsLayer { translationY = subida.value.dp.toPx() }
                 .shadow(
                     18.dp, RoundedCornerShape(20.dp), clip = false,
                     ambientColor = Color(0xFF0F172A).copy(alpha = 0.28f),
@@ -3556,7 +3819,13 @@ fun CartaoEditarNome(
 ) {
     // Estado chaveado por abertura: reabrir durante a saida nao
     // herda texto nem foco da abertura anterior.
-    var nome by remember(chaveAbertura) { mutableStateOf(nomeAtual) }
+    // Cursor no fim do nome atual, como o focus() do antigo:
+    // digitar sem tocar no campo continua o nome, nao prepende.
+    var nome by remember(chaveAbertura) {
+        mutableStateOf(
+            TextFieldValue(nomeAtual, TextRange(nomeAtual.length)),
+        )
+    }
     val foco = remember(chaveAbertura) { FocusRequester() }
     val focoLocalNome = LocalFocusManager.current
     var entrou by remember(chaveAbertura) { mutableStateOf(false) }
@@ -3568,7 +3837,7 @@ fun CartaoEditarNome(
         }
     }
     // Sobe 24 dp na entrada e desce na saida, igual ao aviso.
-    val subida by animateFloatAsState(
+    val subida = animateFloatAsState(
         if (visivel && entrou) 0f else 24f,
         tween(250, easing = CubicBezierEasing(0.2f, 0.8f, 0.3f, 1f)),
         label = "nomeSubida",
@@ -3577,10 +3846,10 @@ fun CartaoEditarNome(
         Modifier
             .fillMaxSize()
             .background(Marinho.copy(alpha = 0.45f))
+            .consumirToque()
             .pointerInput(visivel) {
                 detectTapGestures(onTap = { if (visivel) aoFechar() })
-            }
-            .consumirToque(),
+            },
     )
     BoxWithConstraints(
         Modifier.fillMaxSize().navigationBarsPadding().imePadding(),
@@ -3593,7 +3862,7 @@ fun CartaoEditarNome(
                 .fillMaxWidth()
                 .heightIn(max = alturaMaxima)
                 .padding(horizontal = 18.dp, vertical = 22.dp)
-                .offset(y = subida.dp)
+                .graphicsLayer { translationY = subida.value.dp.toPx() }
                 .clip(RoundedCornerShape(24.dp))
                 .background(Color.White)
                 .semantics {
@@ -3616,7 +3885,23 @@ fun CartaoEditarNome(
                 )
                 OutlinedTextField(
                     value = nome,
-                    onValueChange = { if (visivel) nome = it },
+                    onValueChange = {
+                        if (visivel) {
+                            // Teto igual ao dos outros campos, com a
+                            // selecao presa ao texto que ficou.
+                            nome = if (it.text.length <= MAX_NOME) {
+                                it
+                            } else {
+                                it.copy(
+                                    text = it.text.take(MAX_NOME),
+                                    selection = TextRange(
+                                        minOf(it.selection.start, MAX_NOME),
+                                        minOf(it.selection.end, MAX_NOME),
+                                    ),
+                                )
+                            }
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth().focusRequester(foco)
                         .semantics { contentDescription = "Seu nome" },
                     placeholder = {
@@ -3629,8 +3914,8 @@ fun CartaoEditarNome(
                     ),
                     keyboardActions = KeyboardActions(
                         onDone = {
-                            if (visivel && nome.trim().isNotEmpty()) {
-                                aoSalvar(nome.trim())
+                            if (visivel && nome.text.trim().isNotEmpty()) {
+                                aoSalvar(nome.text.trim())
                             }
                         },
                     ),
@@ -3667,9 +3952,9 @@ fun CartaoEditarNome(
                     "Salvar", Azul,
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                 ) {
-                    if (visivel && nome.trim().isNotEmpty()) {
+                    if (visivel && nome.text.trim().isNotEmpty()) {
                         focoLocalNome.clearFocus()
-                        aoSalvar(nome.trim())
+                        aoSalvar(nome.text.trim())
                     }
                 }
             }
@@ -3730,7 +4015,10 @@ fun PrimeiraVez(
                 .alpha(surgeIsotipo.coerceIn(0f, 1f)),
             contentScale = ContentScale.Fit,
         )
-        TextoQualifica("Como você se chama?", 26, FontWeight.ExtraBold)
+        TextoQualifica(
+            "Como você se chama?", 26, FontWeight.ExtraBold,
+            alinhamento = TextAlign.Center,
+        )
         TextoQualifica(
             "É só para o aplicativo te receber pelo nome. Fica salvo neste celular.",
             15,
@@ -3742,7 +4030,7 @@ fun PrimeiraVez(
         )
         OutlinedTextField(
             value = nome,
-            onValueChange = { nome = it },
+            onValueChange = { nome = it.take(MAX_NOME) },
             modifier = Modifier.widthIn(max = 340.dp).fillMaxWidth()
                 .semantics { contentDescription = "Seu nome" },
             placeholder = { TextoQualifica("Seu nome", 18, cor = Color(0xFF94A3B8)) },
@@ -3936,7 +4224,9 @@ fun BemVindo(
         }
         if (textoVisivel) {
             Column(
-                Modifier.fillMaxSize(),
+                // Respiro lateral do antigo (28 px): nome comprido ou
+                // fonte grande quebra centrado, nao estoura a tela.
+                Modifier.fillMaxSize().padding(horizontal = 28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
@@ -3948,6 +4238,7 @@ fun BemVindo(
                     Modifier
                         .offset(y = (16f * (1f - alfaTitulo)).dp)
                         .alpha(alfaTitulo),
+                    alinhamento = TextAlign.Center,
                     espacamento = 3.3f,
                 )
                 TextoQualifica(
@@ -3959,6 +4250,8 @@ fun BemVindo(
                         .padding(top = 10.dp)
                         .offset(y = (16f * (1f - alfaNome)).dp)
                         .alpha(alfaNome),
+                    alinhamento = TextAlign.Center,
+                    maxLinhas = 2,
                 )
             }
         }
