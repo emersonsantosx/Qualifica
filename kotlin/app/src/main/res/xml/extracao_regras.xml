@@ -1,27 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Backup na nuvem e transferencia entre aparelhos no Android 12
-     em diante (API 31+). Mesma escolha do backup_regras.xml: so o
-     arquivo de dados com os alunos e as preferencias de migracao e
-     de avisos. Temporario, copia corrompida, copia de antes de
-     importar e preferencias de permissoes (do aparelho) ficam de
-     fora nos dois caminhos. -->
+     em diante (API 31+). Mesma escolha do backup_regras.xml, lista
+     fechada nos dois caminhos: so o arquivo de dados com os alunos e
+     as preferencias de migracao e de avisos. Como nao ha include
+     amplo, temporario, copia corrompida, copia de antes de importar
+     e preferencias de permissoes (do aparelho) ficam de fora.
+     Exclude sem include correspondente e erro de lint, e aqui ele
+     tambem seria redundante. -->
 <data-extraction-rules>
     <cloud-backup>
         <include domain="file" path="qualifica-dados.json" />
         <include domain="sharedpref" path="migracao.xml" />
         <include domain="sharedpref" path="avisos.xml" />
-        <exclude domain="file" path="qualifica-dados.json.tmp" />
-        <exclude domain="file" path="qualifica-dados.corrompido.json" />
-        <exclude domain="file" path="qualifica-dados.antes-importar.json" />
-        <exclude domain="sharedpref" path="permissoes.xml" />
     </cloud-backup>
     <device-transfer>
         <include domain="file" path="qualifica-dados.json" />
         <include domain="sharedpref" path="migracao.xml" />
         <include domain="sharedpref" path="avisos.xml" />
-        <exclude domain="file" path="qualifica-dados.json.tmp" />
-        <exclude domain="file" path="qualifica-dados.corrompido.json" />
-        <exclude domain="file" path="qualifica-dados.antes-importar.json" />
-        <exclude domain="sharedpref" path="permissoes.xml" />
     </device-transfer>
 </data-extraction-rules>
